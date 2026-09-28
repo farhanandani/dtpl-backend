@@ -6,7 +6,7 @@ import { UserRole } from '@App/enum/role.enum';
 
 export interface JwtPayload {
   sub: string; // user id (uuid)
-  role: UserRole;
+  roles: UserRole[];
 }
 
 @Injectable()
@@ -22,6 +22,6 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   async validate(payload: JwtPayload) {
     // Return value ini yang jadi `request.user`.
     // Sengaja cuma userId — detail user selalu di-fetch ulang dari DB (lihat AuthService.getProfile).
-    return { userId: payload.sub, role: payload.role };
+    return { userId: payload.sub, roles: payload.roles };
   }
 }

@@ -1,4 +1,4 @@
-import { EntityRepository, FilterQuery } from '@mikro-orm/core';
+import { EntityRepository, FilterQuery, FindOptions } from '@mikro-orm/core';
 import { PaginationDto } from '../dto/pagination.dto';
 
 export interface PaginatedResult<T> {
@@ -11,12 +11,14 @@ export interface PaginatedResult<T> {
   };
 }
 
-export async function paginate<T extends object>(
+export async function paginate<T extends object, Hint extends string = never>(
   repository: EntityRepository<T>,
   { page, limit }: PaginationDto,
   where: FilterQuery<T> = {} as FilterQuery<T>,
+  options: Pick<FindOptions<T, Hint>, 'populate'> = {},
 ): Promise<PaginatedResult<T>> {
   const [items, total] = await repository.findAndCount(where, {
+    populate: options.populate,
     limit,
     offset: (page - 1) * limit,
   });

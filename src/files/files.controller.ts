@@ -15,8 +15,6 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiBody, ApiConsumes } from '@nestjs/swagger';
 import { FilesService } from './files.service';
 import { JwtAuthGuard } from '@App/auth/guards/jwt-auth.guard';
-import { CurrentUser } from '@App/common/current-user.decorator';
-import type { AuthenticatedUser } from '@App/common/current-user.decorator';
 import { PaginationDto } from '@App/common/dto/pagination.dto';
 import { SignedUrlQueryDto } from './dto/signed-url-query.dto';
 
@@ -53,22 +51,16 @@ export class FilesController {
         .build({ errorHttpStatusCode: HttpStatus.BAD_REQUEST }),
     )
     file: Express.Multer.File,
-    @CurrentUser() currentUser: AuthenticatedUser,
   ) {
-    return this.filesService.upload(file, currentUser.userId);
+    return this.filesService.upload(file);
   }
 
   @Get()
-  getMyUploads(
-    @CurrentUser() currentUser: AuthenticatedUser,
+  findAll(
     @Query() paginationDto: PaginationDto,
     @Query() query: SignedUrlQueryDto,
   ) {
-    return this.filesService.getFilesByUploader(
-      currentUser.userId,
-      paginationDto,
-      query.expires,
-    );
+    return this.filesService.findAll(paginationDto, query.expires);
   }
 
   @Get(':fileId/view')
@@ -90,10 +82,7 @@ export class FilesController {
   }
 
   @Delete(':fileId')
-  deleteFile(
-    @Param('fileId') fileId: string,
-    @CurrentUser() currentUser: AuthenticatedUser,
-  ) {
-    return this.filesService.deleteFile(fileId, currentUser);
+  deleteFile(@Param('fileId') fileId: string) {
+    return this.filesService.deleteFile(fileId);
   }
 }

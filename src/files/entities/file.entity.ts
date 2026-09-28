@@ -1,6 +1,5 @@
 import { defineEntity, InferEntity } from '@mikro-orm/core';
 import { BaseEntity } from '@App/common/base.entity';
-import { User } from '@App/users/entities/user.entity';
 
 export const Files = defineEntity({
   name: 'Files',
@@ -14,7 +13,6 @@ export const Files = defineEntity({
     objectKey: p.string(),
     mimeType: p.string(),
     size: p.bigint(),
-    uploadedBy: () => p.manyToOne(User).deleteRule('set null').nullable().ref(),
   }),
 });
 

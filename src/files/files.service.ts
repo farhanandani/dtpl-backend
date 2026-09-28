@@ -1,19 +1,11 @@
-import {
-  ForbiddenException,
-  forwardRef,
-  Inject,
-  Injectable,
-  Logger,
-} from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@mikro-orm/nestjs';
 import { v4 as uuidv4 } from 'uuid';
 import { Files } from './entities/file.entity';
 import { EntityRepository } from '@mikro-orm/core';
 import { StorageService } from '@App/storage/storage.service';
-import { AuthenticatedUser } from '@App/common/current-user.decorator';
 import { PaginationDto } from '@App/common/dto/pagination.dto';
 import { paginate } from '@App/common/utils/paginate.util';
-import { UserRole } from '@App/enum/role.enum';
 
 @Injectable()
 export class FilesService {
@@ -24,16 +16,12 @@ export class FilesService {
     private readonly filesRepository: EntityRepository<Files>,
     private readonly storageService: StorageService,
   ) {}
-  async upload(
-    file: Express.Multer.File,
-    currentUserId: string,
-  ) {
-
+  async upload(file: Express.Multer.File) {
     const extension = file.originalname.includes('.')
       ? file.originalname.slice(file.originalname.lastIndexOf('.') + 1)
       : '';
     const fileName = `${uuidv4()}${extension ? `.${extension}` : ''}`;
-    const objectKey = `users/${currentUserId}/${fileName}`;
+    const objectKey = `files/${fileName}`;
 
     await this.storageService.upload(objectKey, file.buffer, file.mimetype);
 
@@ -46,25 +34,12 @@ export class FilesService {
         objectKey,
         mimeType: file.mimetype,
         size: BigInt(file.size),
-        uploadedBy: currentUserId,
       });
 
       await this.filesRepository.getEntityManager().persist(fileEntity);
       await this.filesRepository.getEntityManager().flush();
 
-      return {
-        id: fileEntity.id,
-        createdAt: fileEntity.createdAt,
-        updatedAt: fileEntity.updatedAt,
-        fileName: fileEntity.fileName,
-        originalFileName: fileEntity.originalFileName,
-        extension: fileEntity.extension,
-        bucket: fileEntity.bucket,
-        objectKey: fileEntity.objectKey,
-        mimeType: fileEntity.mimeType,
-        size: fileEntity.size.toString(),
-        uploadedBy: currentUserId,
-      };
+      return this.toFileResponse(fileEntity);
     } catch (error) {
       await this.storageService.delete(objectKey);
       throw error;
@@ -75,14 +50,8 @@ export class FilesService {
     return this.filesRepository.findOneOrFail({ id: fileId });
   }
 
-  async getFilesByUploader(
-    currentUserId: string,
-    paginationDto: PaginationDto,
-    expire: number,
-  ) {
-    const result = await paginate(this.filesRepository, paginationDto, {
-      uploadedBy: currentUserId,
-    });
+  async findAll(paginationDto: PaginationDto, expire: number) {
+    const result = await paginate(this.filesRepository, paginationDto);
     const items = await Promise.all(
       result.items.map((f) => this.withSignedUrls(f, expire)),
     );
@@ -106,14 +75,8 @@ export class FilesService {
     });
   }
 
-  async deleteFile(fileId: string, currentUser: AuthenticatedUser) {
+  async deleteFile(fileId: string) {
     const file = await this.findById(fileId);
-
-    const isOwner = file.uploadedBy?.id === currentUser.userId;
-    const isAdmin = currentUser.role === UserRole.ADMIN;
-    if (!isOwner && !isAdmin) {
-      throw new ForbiddenException('You are not allowed to delete this file');
-    }
 
     await this.filesRepository.getEntityManager().remove(file);
     await this.filesRepository.getEntityManager().flush();
@@ -141,7 +104,6 @@ export class FilesService {
       objectKey: file.objectKey,
       mimeType: file.mimeType,
       size: file.size.toString(),
-      uploadedBy: file.uploadedBy?.id ?? null,
     };
   }
 

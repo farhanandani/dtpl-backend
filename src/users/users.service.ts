@@ -3,6 +3,7 @@ import { InjectRepository } from '@mikro-orm/nestjs';
 import { EntityRepository } from '@mikro-orm/core';
 import * as bcrypt from 'bcrypt';
 import { User } from './entities/user.entity';
+import { Role } from '@App/roles/entities/role.entity';
 import { CreateUsersDto } from './dto/create-user.dto';
 import { UpdateUsersDto } from './dto/update-user.dto';
 import { PaginationDto } from '@App/common/dto/pagination.dto';
@@ -15,22 +16,29 @@ export class UsersService {
   constructor(
     @InjectRepository(User)
     private readonly userRepository: EntityRepository<User>,
+    @InjectRepository(Role)
+    private readonly roleRepository: EntityRepository<Role>,
   ) {}
 
   async findByEmail(email: string): Promise<User | null> {
-    return this.userRepository.findOne({ email });
+    return this.userRepository.findOne({ email }, { populate: ['roles'] });
   }
 
   async findById(userId: string): Promise<User | null> {
-    return this.userRepository.findOne({ id: userId });
+    return this.userRepository.findOne({ id: userId }, { populate: ['roles'] });
   }
 
   async findAll(dto: PaginationDto): Promise<PaginatedResult<User>> {
-    return paginate(this.userRepository, dto);
+    return paginate(this.userRepository, dto, undefined, {
+      populate: ['roles'],
+    });
   }
 
   async findOne(userId: string): Promise<User> {
-    return this.userRepository.findOneOrFail({ id: userId });
+    return this.userRepository.findOneOrFail(
+      { id: userId },
+      { populate: ['roles'] },
+    );
   }
 
   async create(dto: CreateUsersDto): Promise<User> {
@@ -45,6 +53,7 @@ export class UsersService {
       email: dto.email,
       password: hashedPassword,
       name: dto.name,
+      roles: [],
     });
 
     await this.userRepository.getEntityManager().persist(user);
@@ -54,19 +63,31 @@ export class UsersService {
   }
 
   async update(userId: string, dto: UpdateUsersDto): Promise<User> {
-    const user = await this.userRepository.findOneOrFail({ id: userId });
+    const user = await this.userRepository.findOneOrFail(
+      { id: userId },
+      { populate: ['roles'] },
+    );
 
     if (dto.password) {
       dto.password = await bcrypt.hash(dto.password, SALT_ROUNDS);
     }
 
-    this.userRepository.assign(user, dto);
+    const { roles, ...rest } = dto;
+    this.userRepository.assign(user, rest);
+
+    if (roles) {
+      const roleEntities = await this.roleRepository.find({
+        name: { $in: roles },
+      });
+      user.roles.set(roleEntities);
+    }
+
     await this.userRepository.getEntityManager().flush();
 
     return user;
   }
 
-  async remove(userId: string){
+  async remove(userId: string) {
     const user = await this.userRepository.findOneOrFail({ id: userId });
     await this.userRepository.getEntityManager().remove(user);
     await this.userRepository.getEntityManager().flush();
@@ -80,6 +101,32 @@ export class UsersService {
   ): Promise<void> {
     const user = await this.userRepository.findOneOrFail({ id: userId });
     user.refreshTokenHash = refreshTokenHash;
+    await this.userRepository.getEntityManager().flush();
+  }
+
+  async findByResetPasswordTokenHash(
+    resetPasswordTokenHash: string,
+  ): Promise<User | null> {
+    return this.userRepository.findOne({ resetPasswordTokenHash });
+  }
+
+  async setResetPasswordToken(
+    userId: string,
+    resetPasswordTokenHash: string,
+    resetPasswordExpiresAt: Date,
+  ): Promise<void> {
+    const user = await this.userRepository.findOneOrFail({ id: userId });
+    user.resetPasswordTokenHash = resetPasswordTokenHash;
+    user.resetPasswordExpiresAt = resetPasswordExpiresAt;
+    await this.userRepository.getEntityManager().flush();
+  }
+
+  async resetPassword(userId: string, newPassword: string): Promise<void> {
+    const user = await this.userRepository.findOneOrFail({ id: userId });
+    user.password = await bcrypt.hash(newPassword, SALT_ROUNDS);
+    user.resetPasswordTokenHash = null;
+    user.resetPasswordExpiresAt = null;
+    user.refreshTokenHash = null;
     await this.userRepository.getEntityManager().flush();
   }
 }

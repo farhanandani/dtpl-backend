@@ -1,4 +1,6 @@
 export enum UserRole {
   ADMIN = 'admin',
-  USER = 'user',
+  TENGKULAK = 'tengkulak',
+  AKUNTAN_DAPUR = 'akuntan_dapur',
+  KEPALA_DAPUR = 'kepala_dapur',
 }

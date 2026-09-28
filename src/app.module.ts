@@ -9,6 +9,7 @@ import { RequestLoggerMiddleware } from './common/middleware/request-logger.midd
 import mikroOrmConfig from './database/mikro-orm.config';
 import { StorageModule } from './storage/storage.module';
 import { FilesModule } from './files/files.module';
+import { EmailModule } from './email/email.module';
 
 @Module({
   imports: [
@@ -23,6 +24,7 @@ import { FilesModule } from './files/files.module';
     UsersModule,
     StorageModule,
     FilesModule,
+    EmailModule,
   ],
 })
 export class AppModule implements NestModule {

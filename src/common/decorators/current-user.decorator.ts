@@ -3,7 +3,7 @@ import { UserRole } from '@App/enum/role.enum';
 
 export interface AuthenticatedUser {
   userId: string;
-  role: UserRole;
+  roles: UserRole[];
 }
 
 export const CurrentUser = createParamDecorator(

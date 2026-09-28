@@ -1,7 +1,6 @@
 import { defineEntity, InferEntity } from '@mikro-orm/core';
 import { BaseEntity } from '@App/common/base.entity';
-import { UserRole } from '@App/enum/role.enum';
-import { Files } from '@App/files/entities/file.entity';
+import { Role } from '@App/roles/entities/role.entity';
 
 export const User = defineEntity({
   name: 'User',
@@ -11,9 +10,10 @@ export const User = defineEntity({
     email: p.string().unique(),
     password: p.string().hidden(),
     name: p.string(),
-    role: p.enum(UserRole).default(UserRole.USER),
+    roles: () => p.manyToMany(Role).inversedBy('users').owner(),
     refreshTokenHash: p.string().hidden().nullable(),
-    uploadedBy: () => p.oneToMany(Files).mappedBy('uploadedBy').nullable(),
+    resetPasswordTokenHash: p.string().hidden().nullable(),
+    resetPasswordExpiresAt: p.datetime().nullable(),
   }),
 });
 

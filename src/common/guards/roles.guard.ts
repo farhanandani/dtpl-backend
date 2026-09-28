@@ -27,7 +27,10 @@ export class RolesGuard implements CanActivate {
       user: AuthenticatedUser;
     }>();
 
-    if (!requiredRoles.includes(user.role)) {
+    const hasRequiredRole = user.roles.some((role) =>
+      requiredRoles.includes(role),
+    );
+    if (!hasRequiredRole) {
       throw new ForbiddenException('Anda tidak memiliki akses untuk aksi ini');
     }
 

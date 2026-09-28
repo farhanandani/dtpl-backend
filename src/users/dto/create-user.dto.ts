@@ -1,4 +1,3 @@
-import { UserRole } from '@App/enum/role.enum';
 import { ApiProperty } from '@nestjs/swagger';
 import {
   IsEmail,
