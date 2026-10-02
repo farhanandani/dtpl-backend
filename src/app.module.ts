@@ -10,6 +10,7 @@ import mikroOrmConfig from './database/mikro-orm.config';
 import { StorageModule } from './storage/storage.module';
 import { FilesModule } from './files/files.module';
 import { EmailModule } from './email/email.module';
+import { KitchenModule } from './kitchen/kitchen.module';
 
 @Module({
   imports: [
@@ -25,6 +26,7 @@ import { EmailModule } from './email/email.module';
     StorageModule,
     FilesModule,
     EmailModule,
+    KitchenModule,
   ],
 })
 export class AppModule implements NestModule {

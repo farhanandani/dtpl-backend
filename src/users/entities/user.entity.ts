@@ -1,6 +1,7 @@
 import { defineEntity, InferEntity } from '@mikro-orm/core';
 import { BaseEntity } from '@App/common/base.entity';
 import { Role } from '@App/roles/entities/role.entity';
+import { Kitchen } from '@App/kitchen/entities/kitchen.entity';
 
 export const User = defineEntity({
   name: 'User',
@@ -14,6 +15,7 @@ export const User = defineEntity({
     refreshTokenHash: p.string().hidden().nullable(),
     resetPasswordTokenHash: p.string().hidden().nullable(),
     resetPasswordExpiresAt: p.datetime().nullable(),
+    kitchen: () => p.oneToOne(Kitchen).mappedBy('kepalaDapur').nullable(),
   }),
 });
 

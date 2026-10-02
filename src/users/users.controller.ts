@@ -26,7 +26,10 @@ export class UsersController {
   constructor(private readonly usersService: UsersService) {}
 
   @Post()
-  @ApiOperation({ summary: 'Daftar user baru (register)' })
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Daftar user baru (register, admin only)' })
   create(@Body() dto: CreateUsersDto) {
     return this.usersService.create(dto);
   }

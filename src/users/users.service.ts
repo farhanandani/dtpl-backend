@@ -1,4 +1,8 @@
-import { ConflictException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+} from '@nestjs/common';
 import { InjectRepository } from '@mikro-orm/nestjs';
 import { EntityRepository } from '@mikro-orm/core';
 import * as bcrypt from 'bcrypt';
@@ -8,6 +12,7 @@ import { CreateUsersDto } from './dto/create-user.dto';
 import { UpdateUsersDto } from './dto/update-user.dto';
 import { PaginationDto } from '@App/common/dto/pagination.dto';
 import { paginate, PaginatedResult } from '@App/common/utils/paginate.util';
+import { UserRole } from '@App/enum/role.enum';
 
 const SALT_ROUNDS = 10;
 
@@ -65,7 +70,7 @@ export class UsersService {
   async update(userId: string, dto: UpdateUsersDto): Promise<User> {
     const user = await this.userRepository.findOneOrFail(
       { id: userId },
-      { populate: ['roles'] },
+      { populate: ['roles', 'kitchen'] },
     );
 
     if (dto.password) {
@@ -76,6 +81,14 @@ export class UsersService {
     this.userRepository.assign(user, rest);
 
     if (roles) {
+      const isRemovingKepalaDapur =
+        user.kitchen && !roles.includes(UserRole.KEPALA_DAPUR);
+      if (isRemovingKepalaDapur) {
+        throw new BadRequestException(
+          'User ini masih jadi kepala dapur di sebuah dapur. Lepas dulu dari dapur itu sebelum copot role kepala_dapur',
+        );
+      }
+
       const roleEntities = await this.roleRepository.find({
         name: { $in: roles },
       });
