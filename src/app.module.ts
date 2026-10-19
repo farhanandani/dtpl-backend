@@ -1,6 +1,7 @@
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { MikroOrmModule } from '@mikro-orm/nestjs';
+import { ThrottlerModule } from '@nestjs/throttler';
 import configuration from './config/configuration';
 import { envValidationSchema } from './config/env.validation';
 import { UsersModule } from './users/users.module';
@@ -11,6 +12,9 @@ import { StorageModule } from './storage/storage.module';
 import { FilesModule } from './files/files.module';
 import { EmailModule } from './email/email.module';
 import { KitchenModule } from './kitchen/kitchen.module';
+import { MasterSatuanModule } from './master-satuan/master-satuan.module';
+import { MasterKategoriModule } from './master-kategori/master-kategori.module';
+import { MasterSubKategoriModule } from './master-sub-kategori/master-sub-kategori.module';
 
 @Module({
   imports: [
@@ -21,12 +25,21 @@ import { KitchenModule } from './kitchen/kitchen.module';
       validationOptions: { abortEarly: false },
     }),
     MikroOrmModule.forRoot(mikroOrmConfig),
+    // Tidak didaftarkan sebagai APP_GUARD — supaya tidak otomatis
+    // berlaku ke semua route. Dipakai manual via @UseGuards(ThrottlerGuard)
+    // hanya di route yang butuh (misal POST /auth/forgot-password).
+    ThrottlerModule.forRoot({
+      throttlers: [{ ttl: 60_000, limit: 5 }],
+    }),
     AuthModule,
     UsersModule,
     StorageModule,
     FilesModule,
     EmailModule,
     KitchenModule,
+    MasterSatuanModule,
+    MasterKategoriModule,
+    MasterSubKategoriModule,
   ],
 })
 export class AppModule implements NestModule {

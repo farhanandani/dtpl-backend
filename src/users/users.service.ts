@@ -117,6 +117,16 @@ export class UsersService {
     await this.userRepository.getEntityManager().flush();
   }
 
+  // Dipanggil saat logout — menaikkan tokenVersion supaya accessToken yang
+  // sudah terbit (dan masih "valid" secara signature/expiry) langsung
+  // ditolak oleh JwtStrategy, tidak nunggu expire sendiri.
+  async revokeTokens(userId: string): Promise<void> {
+    const user = await this.userRepository.findOneOrFail({ id: userId });
+    user.refreshTokenHash = null;
+    user.tokenVersion += 1;
+    await this.userRepository.getEntityManager().flush();
+  }
+
   async findByResetPasswordTokenHash(
     resetPasswordTokenHash: string,
   ): Promise<User | null> {

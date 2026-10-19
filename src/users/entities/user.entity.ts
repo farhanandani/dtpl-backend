@@ -13,6 +13,7 @@ export const User = defineEntity({
     name: p.string(),
     roles: () => p.manyToMany(Role).inversedBy('users').owner(),
     refreshTokenHash: p.string().hidden().nullable(),
+    tokenVersion: p.integer().default(0),
     resetPasswordTokenHash: p.string().hidden().nullable(),
     resetPasswordExpiresAt: p.datetime().nullable(),
     kitchen: () => p.oneToOne(Kitchen).mappedBy('kepalaDapur').nullable(),

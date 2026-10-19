@@ -19,6 +19,7 @@ import { hashToken } from '@App/common/utils/hash-token.util';
 import { UserRole } from '@App/enum/role.enum';
 
 const RESET_PASSWORD_EXPIRES_IN_MINUTES = 15;
+const RESET_PASSWORD_COOLDOWN_SECONDS = 60;
 
 export interface AuthTokens {
   accessToken: string;
@@ -29,6 +30,7 @@ export interface AuthTokens {
 interface JwtPayload {
   sub: string;
   roles: UserRole[];
+  tokenVersion: number;
 }
 
 @Injectable()
@@ -54,6 +56,7 @@ export class AuthService {
     return this.issueTokens(
       user.id,
       user.roles.getItems().map((r) => r.name),
+      user.tokenVersion,
     );
   }
 
@@ -75,11 +78,12 @@ export class AuthService {
     return this.issueTokens(
       user.id,
       user.roles.getItems().map((r) => r.name),
+      user.tokenVersion,
     );
   }
 
   async logout(userId: string): Promise<void> {
-    await this.usersService.updateRefreshTokenHash(userId, null);
+    await this.usersService.revokeTokens(userId);
   }
 
   async getProfile(userId: string): Promise<User> {
@@ -97,6 +101,19 @@ export class AuthService {
       // Sengaja tidak throw — supaya endpoint ini tidak bisa dipakai untuk
       // mengecek email mana saja yang terdaftar.
       return;
+    }
+
+    if (user.resetPasswordExpiresAt) {
+      const lastRequestedAt =
+        user.resetPasswordExpiresAt.getTime() -
+        RESET_PASSWORD_EXPIRES_IN_MINUTES * 60 * 1000;
+      const secondsSinceLastRequest = (Date.now() - lastRequestedAt) / 1000;
+
+      // Cooldown anti-spam — sengaja diam juga, dengan alasan yang sama
+      // seperti di atas: respons harus terlihat identik dari luar.
+      if (secondsSinceLastRequest < RESET_PASSWORD_COOLDOWN_SECONDS) {
+        return;
+      }
     }
 
     const token = randomBytes(32).toString('hex');
@@ -140,8 +157,9 @@ export class AuthService {
   private async issueTokens(
     userId: string,
     roles: UserRole[],
+    tokenVersion: number,
   ): Promise<AuthTokens> {
-    const payload: JwtPayload = { sub: userId, roles };
+    const payload: JwtPayload = { sub: userId, roles, tokenVersion };
 
     const accessToken = this.jwtService.sign(payload);
     const refreshToken = this.jwtService.sign(payload, {
