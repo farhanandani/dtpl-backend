@@ -17,6 +17,8 @@ import {
   AddStockDto,
   CatalogQueryDto,
   CreateProductDto,
+  MyProductsQueryDto,
+  SetLowStockThresholdDto,
   SetVisibilityDto,
   UpdateProductDto,
 } from './dto/product.dto';
@@ -36,10 +38,13 @@ export class ProductsController {
   constructor(private readonly productsService: ProductsService) {}
 
   @Get('mine')
-  @ApiOperation({ summary: 'Produk milik tengkulak yang login' })
+  @ApiOperation({
+    summary:
+      'Produk milik tengkulak yang login, plus ringkasan jumlah produk stok menipis/habis',
+  })
   findMine(
     @CurrentUser() caller: AuthenticatedUser,
-    @Query() dto: PaginationDto,
+    @Query() dto: MyProductsQueryDto,
   ) {
     return this.productsService.findMine(caller, dto);
   }
@@ -87,13 +92,37 @@ export class ProductsController {
 
   @Post(':productId/stock')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Tambah stok produk' })
+  @ApiOperation({ summary: 'Catat penambahan stok dari hasil panen' })
   addStock(
     @CurrentUser() caller: AuthenticatedUser,
     @Param('productId', ParseUUIDPipe) productId: string,
     @Body() dto: AddStockDto,
   ) {
     return this.productsService.addStock(caller, productId, dto);
+  }
+
+  @Patch(':productId/low-stock-threshold')
+  @ApiOperation({ summary: 'Atur batas stok minimum (null = matikan peringatan)' })
+  setLowStockThreshold(
+    @CurrentUser() caller: AuthenticatedUser,
+    @Param('productId', ParseUUIDPipe) productId: string,
+    @Body() dto: SetLowStockThresholdDto,
+  ) {
+    return this.productsService.setLowStockThreshold(
+      caller,
+      productId,
+      dto.lowStockThreshold,
+    );
+  }
+
+  @Get(':productId/stock-history')
+  @ApiOperation({ summary: 'Riwayat perubahan stok satu produk (terbaru dulu)' })
+  findStockHistory(
+    @CurrentUser() caller: AuthenticatedUser,
+    @Param('productId', ParseUUIDPipe) productId: string,
+    @Query() dto: PaginationDto,
+  ) {
+    return this.productsService.findStockHistory(caller, productId, dto);
   }
 }
 

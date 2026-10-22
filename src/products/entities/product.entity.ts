@@ -9,6 +9,8 @@ export const Product = defineEntity({
   name: 'Product',
   tableName: 'product',
   extends: BaseEntity,
+  // Pengaman terakhir di level DB: stok tidak pernah boleh negatif.
+  checks: [{ name: 'product_stock_non_negative', expression: 'stock >= 0' }],
   properties: (p) => ({
     name: p.string(),
     description: p.text().nullable(),
@@ -18,6 +20,8 @@ export const Product = defineEntity({
     gramPerUnit: p.decimal('number').precision(12).scale(2).nullable(),
     price: p.decimal('number').precision(15).scale(2),
     stock: p.integer().default(0),
+    // Batas stok minimum yang ditentukan tengkulak. Peringatan muncul kalau stock < batas ini; null = tanpa peringatan.
+    lowStockThreshold: p.integer().nullable(),
     isVisible: p.boolean().default(true),
     tengkulak: () => p.manyToOne(Tengkulak).ref(),
     // fixedOrder: urutan foto disimpan, foto pertama jadi gambar utama.

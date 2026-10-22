@@ -11,13 +11,12 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { OrdersService } from './orders.service';
-import { CreateOrderDto, RejectOrderDto } from './dto/order.dto';
+import { CreateOrderDto, OrdersQueryDto, RejectOrderDto } from './dto/order.dto';
 import { JwtAuthGuard } from '@App/auth/guards/jwt-auth.guard';
 import { RolesGuard } from '@App/common/guards/roles.guard';
 import { Roles } from '@App/common/decorators/roles.decorator';
 import { CurrentUser } from '@App/common/decorators/current-user.decorator';
 import type { AuthenticatedUser } from '@App/common/decorators/current-user.decorator';
-import { PaginationDto } from '@App/common/dto/pagination.dto';
 import { UserRole } from '@App/enum/role.enum';
 
 // Superadmin tidak punya akses pesanan (transaksi antara dapur dan tengkulak).
@@ -29,10 +28,10 @@ export class OrdersController {
 
   @Get()
   @Roles(UserRole.AKUNTAN_DAPUR, UserRole.KEPALA_DAPUR, UserRole.TENGKULAK)
-  @ApiOperation({ summary: 'Pesanan dapur pemanggil / pesanan masuk untuk tengkulak' })
+  @ApiOperation({ summary: 'Pesanan dapur pemanggil / pesanan masuk untuk tengkulak, dengan ringkasan per status' })
   findAll(
     @CurrentUser() caller: AuthenticatedUser,
-    @Query() dto: PaginationDto,
+    @Query() dto: OrdersQueryDto,
   ) {
     return this.ordersService.findAll(caller, dto);
   }

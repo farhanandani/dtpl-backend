@@ -40,12 +40,20 @@ export class MasterSatuanService {
   async findAll(paginationDto: PaginationDto) {
     const result = await paginate(this.masterSatuanRepository, paginationDto);
 
-    return { ...result, items: result.items.map((s) => this.toResponse(s)) };
+    const items = await Promise.all(
+      result.items.map(async (s) =>
+        this.toResponse(s, await this.countProducts(s.id)),
+      ),
+    );
+    return { ...result, items };
   }
 
   async findOne(id: string) {
     const masterSatuan = await this.findMasterSatuanOrFail(id);
-    return this.toResponse(masterSatuan);
+    return this.toResponse(
+      masterSatuan,
+      await this.countProducts(masterSatuan.id),
+    );
   }
 
   async update(id: string, dto: UpdateMasterSatuanDto) {
@@ -74,7 +82,10 @@ export class MasterSatuanService {
 
     await this.masterSatuanRepository.getEntityManager().flush();
 
-    return this.toResponse(masterSatuan);
+    return this.toResponse(
+      masterSatuan,
+      await this.countProducts(masterSatuan.id),
+    );
   }
 
   async remove(id: string) {
@@ -122,7 +133,8 @@ export class MasterSatuanService {
     }
   }
 
-  private toResponse(masterSatuan: MasterSatuan) {
+  // productCount > 0 berarti jenis satuan sudah dikunci (frontend menonaktifkan pilihan jenis).
+  private toResponse(masterSatuan: MasterSatuan, productCount = 0) {
     return {
       id: masterSatuan.id,
       createdAt: masterSatuan.createdAt,
@@ -131,6 +143,7 @@ export class MasterSatuanService {
       symbol: masterSatuan.symbol,
       type: masterSatuan.type,
       description: masterSatuan.description,
+      productCount,
     };
   }
 }
