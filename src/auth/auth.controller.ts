@@ -72,11 +72,23 @@ export class AuthController {
 
   @Post('activate')
   @HttpCode(HttpStatus.OK)
+<<<<<<< HEAD
   @ApiOperation({
     summary: 'Aktivasi akun baru: set password pakai token dari email aktivasi (berlaku 7 hari)',
   })
   async activate(@Body() dto: ActivateAccountDto) {
     return this.authService.activate(dto);
+=======
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @ApiOperation({
+    summary:
+      'Set password akun baru menggunakan token dari email aktivasi',
+  })
+  async activate(@Body() dto: ActivateAccountDto) {
+    await this.authService.activate(dto);
+    return { message: 'Akun berhasil diaktifkan' };
+>>>>>>> 640bd8efa9dfece1abc36096055c863e401baf7d
   }
 
   @Post('logout')

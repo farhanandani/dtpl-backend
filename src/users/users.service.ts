@@ -5,9 +5,21 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+<<<<<<< HEAD
 import { EntityManager, FilterQuery } from '@mikro-orm/core';
+=======
+import { InjectRepository } from '@mikro-orm/nestjs';
+import { EntityRepository } from '@mikro-orm/core';
+import { ConfigService } from '@nestjs/config';
+>>>>>>> 640bd8efa9dfece1abc36096055c863e401baf7d
 import * as bcrypt from 'bcrypt';
+import { randomBytes } from 'crypto';
 import { User } from './entities/user.entity';
+<<<<<<< HEAD
+=======
+import { Role } from '@App/roles/entities/role.entity';
+import { Kitchen } from '@App/kitchen/entities/kitchen.entity';
+>>>>>>> 640bd8efa9dfece1abc36096055c863e401baf7d
 import { CreateUsersDto } from './dto/create-user.dto';
 import { UpdateUsersDto } from './dto/update-user.dto';
 import { ListUsersDto } from './dto/list-users.dto';
@@ -17,6 +29,7 @@ import { Kitchen } from '@App/kitchen/entities/kitchen.entity';
 import { Tengkulak } from '@App/tengkulak/entities/tengkulak.entity';
 import { UserRole } from '@App/enum/role.enum';
 import { UserStatus } from '@App/enum/user-status.enum';
+<<<<<<< HEAD
 import type { AuthenticatedUser } from '@App/common/decorators/current-user.decorator';
 import { SALT_ROUNDS } from '@App/common/constants/password.constant';
 import { hashToken } from '@App/common/utils/hash-token.util';
@@ -31,15 +44,34 @@ import {
 import { EmailService } from '@App/email/email.service';
 
 const ACTIVATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+=======
+import { EmailService } from '@App/email/email.service';
+import { activationEmailTemplate } from '@App/email/templates/activation.template';
+import { hashToken } from '@App/common/utils/hash-token.util';
+
+const SALT_ROUNDS = 10;
+const ACTIVATION_EXPIRES_IN_HOURS = 24;
+>>>>>>> 640bd8efa9dfece1abc36096055c863e401baf7d
 
 @Injectable()
 export class UsersService {
   constructor(
+<<<<<<< HEAD
     private readonly em: EntityManager,
+=======
+    @InjectRepository(User)
+    private readonly userRepository: EntityRepository<User>,
+    @InjectRepository(Role)
+    private readonly roleRepository: EntityRepository<Role>,
+    @InjectRepository(Kitchen)
+    private readonly kitchenRepository: EntityRepository<Kitchen>,
+    private readonly configService: ConfigService,
+>>>>>>> 640bd8efa9dfece1abc36096055c863e401baf7d
     private readonly emailService: EmailService,
   ) {}
 
   async findByEmail(email: string): Promise<User | null> {
+<<<<<<< HEAD
     return this.em.findOne(User, { email }, { populate: ['roles'] });
   }
 
@@ -80,6 +112,91 @@ export class UsersService {
     const kitchens = await findKitchensForUsers(
       this.em,
       users.map((u) => u.id),
+=======
+    return this.userRepository.findOne(
+      { email },
+      { populate: ['roles', 'kitchen', 'kitchens'] },
+    );
+  }
+
+  async findById(userId: string): Promise<User | null> {
+    return this.userRepository.findOne(
+      { id: userId },
+      { populate: ['roles', 'kitchen', 'kitchens'] },
+    );
+  }
+
+  async findAll(dto: PaginationDto): Promise<PaginatedResult<UserResponse>> {
+    const result = await paginate(this.userRepository, dto, undefined, {
+      populate: ['roles', 'kitchen', 'kitchens'],
+    });
+
+    return {
+      ...result,
+      items: result.items.map((user) => this.toResponse(user)),
+    };
+  }
+
+  async findOne(userId: string): Promise<UserResponse> {
+    const user = await this.userRepository.findOneOrFail(
+      { id: userId },
+      { populate: ['roles', 'kitchen', 'kitchens'] },
+    );
+    return this.toResponse(user);
+  }
+
+  async create(dto: CreateUsersDto): Promise<UserResponse> {
+    const existing = await this.findByEmail(dto.email);
+    if (existing) {
+      throw new ConflictException('Email sudah terdaftar');
+    }
+
+    const role = await this.roleRepository.findOneOrFail({ name: dto.role });
+    const kitchenIds = dto.kitchenIds ?? [];
+    this.validateKitchenCardinality(dto.role, kitchenIds);
+
+    const activationToken = randomBytes(32).toString('hex');
+    const activationExpiresAt = new Date(
+      Date.now() + ACTIVATION_EXPIRES_IN_HOURS * 60 * 60 * 1000,
+    );
+
+    const user = this.userRepository.create({
+      email: dto.email,
+      name: dto.name,
+      roles: [role],
+      status: UserStatus.MENUNGGU_AKTIVASI,
+      activationTokenHash: hashToken(activationToken),
+      activationExpiresAt,
+    });
+
+    if (dto.role === UserRole.KEPALA_DAPUR) {
+      if (kitchenIds[0]) {
+        await this.assignAsKepalaDapur(kitchenIds[0], user);
+      }
+    } else if (kitchenIds.length > 0) {
+      const kitchens = await this.findKitchensOrFail(kitchenIds);
+      user.kitchens.set(kitchens);
+    }
+
+    await this.userRepository.getEntityManager().persist(user);
+    await this.userRepository.getEntityManager().flush();
+
+    const activationUrl = `${this.configService.get<string>('frontendUrl')}/activate?token=${activationToken}`;
+    await this.emailService.sendMail(
+      user.email,
+      'Aktivasi Akun PanenHub',
+      `Klik link berikut untuk mengaktifkan akun kamu: ${activationUrl}`,
+      activationEmailTemplate(activationUrl),
+    );
+
+    return this.toResponse(user);
+  }
+
+  async update(userId: string, dto: UpdateUsersDto): Promise<UserResponse> {
+    const user = await this.userRepository.findOneOrFail(
+      { id: userId },
+      { populate: ['roles', 'kitchen', 'kitchens'] },
+>>>>>>> 640bd8efa9dfece1abc36096055c863e401baf7d
     );
 
     return {
@@ -93,6 +210,7 @@ export class UsersService {
     };
   }
 
+<<<<<<< HEAD
   async create(caller: AuthenticatedUser, dto: CreateUsersDto) {
     let kitchenIds = dto.kitchenIds ?? [];
 
@@ -105,6 +223,22 @@ export class UsersService {
       // Akuntan Dapur selalu menambah akun ke dapurnya sendiri.
       const kitchen = await requireCallerKitchen(this.em, caller.userId);
       kitchenIds = [kitchen.id];
+=======
+    const { kitchenIds, ...rest } = dto;
+    this.userRepository.assign(user, rest);
+
+    if (kitchenIds !== undefined) {
+      const role = user.roles.getItems()[0]?.name;
+      if (role === UserRole.KEPALA_DAPUR || role === UserRole.ADMIN) {
+        throw new BadRequestException(
+          'Dapur untuk role ini tidak dapat diubah lewat edit user',
+        );
+      }
+
+      this.validateKitchenCardinality(role ?? UserRole.TENGKULAK, kitchenIds);
+      const kitchens = await this.findKitchensOrFail(kitchenIds);
+      user.kitchens.set(kitchens);
+>>>>>>> 640bd8efa9dfece1abc36096055c863e401baf7d
     }
 
     const { user, activationToken } = await this.createPendingUser({
@@ -115,8 +249,12 @@ export class UsersService {
     await this.assignKitchens(user, dto.role, kitchenIds, []);
     await this.em.flush();
 
+<<<<<<< HEAD
     await this.emailService.sendActivation(user.email, user.name, activationToken);
     return serializeUser(user, await findKitchensForUser(this.em, user.id));
+=======
+    return this.toResponse(user);
+>>>>>>> 640bd8efa9dfece1abc36096055c863e401baf7d
   }
 
   async update(caller: AuthenticatedUser, userId: string, dto: UpdateUsersDto) {
@@ -182,17 +320,54 @@ export class UsersService {
     return `Success delete user ${user.name}`;
   }
 
+<<<<<<< HEAD
   async resendActivation(caller: AuthenticatedUser, userId: string) {
     const user = await this.findTargetUser(caller, userId);
+=======
+  async resendActivation(userId: string): Promise<void> {
+    const user = await this.userRepository.findOneOrFail({ id: userId });
+>>>>>>> 640bd8efa9dfece1abc36096055c863e401baf7d
     if (user.status !== UserStatus.MENUNGGU_AKTIVASI) {
       throw new BadRequestException('Akun ini sudah aktif');
     }
 
+<<<<<<< HEAD
     const token = this.setActivationToken(user);
     await this.em.flush();
 
     await this.emailService.sendActivation(user.email, user.name, token);
     return { message: 'Link aktivasi berhasil dikirim ulang' };
+=======
+    const activationToken = randomBytes(32).toString('hex');
+    user.activationTokenHash = hashToken(activationToken);
+    user.activationExpiresAt = new Date(
+      Date.now() + ACTIVATION_EXPIRES_IN_HOURS * 60 * 60 * 1000,
+    );
+    await this.userRepository.getEntityManager().flush();
+
+    const activationUrl = `${this.configService.get<string>('frontendUrl')}/activate?token=${activationToken}`;
+    await this.emailService.sendMail(
+      user.email,
+      'Aktivasi Akun PanenHub',
+      `Klik link berikut untuk mengaktifkan akun kamu: ${activationUrl}`,
+      activationEmailTemplate(activationUrl),
+    );
+  }
+
+  async findByActivationTokenHash(
+    activationTokenHash: string,
+  ): Promise<User | null> {
+    return this.userRepository.findOne({ activationTokenHash });
+  }
+
+  async activateAccount(userId: string, password: string): Promise<void> {
+    const user = await this.userRepository.findOneOrFail({ id: userId });
+    user.password = await bcrypt.hash(password, SALT_ROUNDS);
+    user.status = UserStatus.AKTIF;
+    user.activationTokenHash = null;
+    user.activationExpiresAt = null;
+    await this.userRepository.getEntityManager().flush();
+>>>>>>> 640bd8efa9dfece1abc36096055c863e401baf7d
   }
 
   async updateRefreshTokenHash(
@@ -362,4 +537,113 @@ export class UsersService {
       profile.kitchens.set(kitchens);
     }
   }
+
+  private validateKitchenCardinality(role: UserRole, kitchenIds: string[]) {
+    if (role === UserRole.ADMIN) {
+      if (kitchenIds.length > 0) {
+        throw new BadRequestException('Admin tidak terikat ke dapur mana pun');
+      }
+      return;
+    }
+
+    if (role === UserRole.KEPALA_DAPUR) {
+      if (kitchenIds.length > 1) {
+        throw new BadRequestException(
+          'Kepala Dapur hanya bisa ditugaskan ke 1 dapur',
+        );
+      }
+      return;
+    }
+
+    if (role === UserRole.AKUNTAN_DAPUR) {
+      if (kitchenIds.length !== 1) {
+        throw new BadRequestException(
+          'Akuntan Dapur wajib ditugaskan ke tepat 1 dapur',
+        );
+      }
+      return;
+    }
+
+    // tengkulak
+    if (kitchenIds.length < 1) {
+      throw new BadRequestException(
+        'Tengkulak wajib ditugaskan ke minimal 1 dapur',
+      );
+    }
+  }
+
+  private async assignAsKepalaDapur(
+    kitchenId: string,
+    user: User,
+  ): Promise<void> {
+    const kitchen = await this.kitchenRepository.findOne(
+      { id: kitchenId },
+      { populate: ['kepalaDapur'] },
+    );
+    if (!kitchen) {
+      throw new BadRequestException('Dapur tidak ditemukan');
+    }
+    if (kitchen.kepalaDapur) {
+      throw new BadRequestException('Dapur ini sudah punya Kepala Dapur');
+    }
+
+    kitchen.kepalaDapur = user;
+    user.kitchen = kitchen;
+  }
+
+  private async findKitchensOrFail(kitchenIds: string[]): Promise<Kitchen[]> {
+    const uniqueIds = [...new Set(kitchenIds)];
+    const kitchens = await this.kitchenRepository.find({
+      id: { $in: uniqueIds },
+    });
+    if (kitchens.length !== uniqueIds.length) {
+      throw new BadRequestException('Salah satu dapur tidak ditemukan');
+    }
+    return kitchens;
+  }
+
+  private toResponse(user: User): UserResponse {
+    const roleName = user.roles.getItems()[0]?.name;
+
+    let kitchens: { id: string; name: string }[] = [];
+    if (roleName === UserRole.KEPALA_DAPUR) {
+      kitchens = user.kitchen
+        ? [{ id: user.kitchen.id, name: user.kitchen.name }]
+        : [];
+    } else if (
+      roleName === UserRole.AKUNTAN_DAPUR ||
+      roleName === UserRole.TENGKULAK
+    ) {
+      kitchens = user.kitchens
+        .getItems()
+        .map((kitchen) => ({ id: kitchen.id, name: kitchen.name }));
+    }
+
+    return {
+      id: user.id,
+      email: user.email,
+      name: user.name,
+      roles: user.roles.getItems().map((role) => ({
+        id: role.id,
+        name: role.name,
+        createdAt: role.createdAt,
+        updatedAt: role.updatedAt,
+      })),
+      kitchens,
+      status: user.status,
+      createdAt: user.createdAt,
+      updatedAt: user.updatedAt,
+    };
+  }
+}
+
+export interface UserResponse {
+  id: string;
+  email: string;
+  name: string;
+  roles: { id: string; name: UserRole; createdAt: Date; updatedAt: Date }[];
+  kitchens: { id: string; name: string }[];
+  status: UserStatus;
+  createdAt: Date;
+  updatedAt: Date;
 }

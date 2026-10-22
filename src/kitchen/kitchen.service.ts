@@ -175,6 +175,7 @@ export class KitchenService {
       id: kitchen.id,
       name: kitchen.name,
       address: kitchen.address,
+<<<<<<< HEAD
       kepalaDapurId: kepala.id,
       kepalaDapurName: kepala.name,
       kepalaDapurEmail: kepala.email,
@@ -188,6 +189,13 @@ export class KitchenService {
       tengkulakCount,
       createdAt: kitchen.createdAt,
       updatedAt: kitchen.updatedAt,
+=======
+      // Dapur bisa sementara tanpa kepala (mis. akun kepala dapurnya dihapus).
+      kepalaDapurId: kitchen.kepalaDapur?.id ?? null,
+      kepalaDapurName: kitchen.kepalaDapur?.name ?? null,
+      kepalaDapurEmail: kitchen.kepalaDapur?.email ?? null,
+      kepalaDapurStatus: kitchen.kepalaDapur?.status ?? null,
+>>>>>>> 640bd8efa9dfece1abc36096055c863e401baf7d
     };
   }
 }

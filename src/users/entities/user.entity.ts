@@ -10,7 +10,7 @@ export const User = defineEntity({
   extends: BaseEntity,
   properties: (p) => ({
     email: p.string().unique(),
-    password: p.string().hidden(),
+    password: p.string().hidden().nullable(),
     name: p.string(),
     roles: () => p.manyToMany(Role).inversedBy('users').owner(),
     // Akun baru dibuat tanpa password dan menunggu aktivasi lewat link di email.
@@ -19,9 +19,18 @@ export const User = defineEntity({
     tokenVersion: p.integer().default(0),
     resetPasswordTokenHash: p.string().hidden().nullable(),
     resetPasswordExpiresAt: p.datetime().nullable(),
+<<<<<<< HEAD
     activationTokenHash: p.string().hidden().nullable(),
     activationExpiresAt: p.datetime().hidden().nullable(),
+=======
+    // Dapur yang dipimpin user ini sebagai kepala dapur (reverse dari Kitchen.kepalaDapur).
+>>>>>>> 640bd8efa9dfece1abc36096055c863e401baf7d
     kitchen: () => p.oneToOne(Kitchen).mappedBy('kepalaDapur').nullable(),
+    // Dapur yang ditugaskan ke user ini sebagai akuntan_dapur (1) atau tengkulak (boleh banyak).
+    kitchens: () => p.manyToMany(Kitchen).inversedBy('staff').owner(),
+    status: p.enum(UserStatus).default(UserStatus.AKTIF),
+    activationTokenHash: p.string().hidden().nullable(),
+    activationExpiresAt: p.datetime().nullable(),
   }),
 });
 

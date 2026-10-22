@@ -16,7 +16,10 @@ import { RefreshTokenDto } from './dto/refresh-token.dto';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 import { ActivateAccountDto } from './dto/activate-account.dto';
+<<<<<<< HEAD
 import { User } from '@App/users/entities/user.entity';
+=======
+>>>>>>> 640bd8efa9dfece1abc36096055c863e401baf7d
 import { UserStatus } from '@App/enum/user-status.enum';
 import { hashToken } from '@App/common/utils/hash-token.util';
 import { SALT_ROUNDS } from '@App/common/constants/password.constant';
@@ -43,7 +46,8 @@ export class AuthService {
 
   async login(dto: LoginDto): Promise<AuthTokens> {
     const user = await this.usersService.findByEmail(dto.email);
-    if (!user) {
+    if (!user || !user.password) {
+      // !user.password = akun belum diaktivasi (belum pernah set password).
       throw new UnauthorizedException('Email atau password salah');
     }
 
@@ -91,7 +95,11 @@ export class AuthService {
   }
 
   async getProfile(userId: string) {
+<<<<<<< HEAD
     return this.usersService.getProfile(userId);
+=======
+    return this.usersService.findOne(userId);
+>>>>>>> 640bd8efa9dfece1abc36096055c863e401baf7d
   }
 
   async forgotPassword(dto: ForgotPasswordDto): Promise<void> {
@@ -155,6 +163,7 @@ export class AuthService {
     await this.em.flush();
   }
 
+<<<<<<< HEAD
   async activate(dto: ActivateAccountDto) {
     const user = await this.em.findOne(User, {
       activationTokenHash: hashToken(dto.token),
@@ -183,6 +192,31 @@ export class AuthService {
       sub: user.id,
       tokenVersion: user.tokenVersion,
     };
+=======
+  async activate(dto: ActivateAccountDto): Promise<void> {
+    const user = await this.usersService.findByActivationTokenHash(
+      hashToken(dto.token),
+    );
+
+    const isExpired =
+      !user?.activationExpiresAt || user.activationExpiresAt < new Date();
+
+    if (!user || user.status !== UserStatus.MENUNGGU_AKTIVASI || isExpired) {
+      throw new BadRequestException(
+        'Token aktivasi tidak valid atau sudah kedaluwarsa',
+      );
+    }
+
+    await this.usersService.activateAccount(user.id, dto.password);
+  }
+
+  private async issueTokens(
+    userId: string,
+    roles: UserRole[],
+    tokenVersion: number,
+  ): Promise<AuthTokens> {
+    const payload: JwtPayload = { sub: userId, roles, tokenVersion };
+>>>>>>> 640bd8efa9dfece1abc36096055c863e401baf7d
 
     const accessToken = this.jwtService.sign(payload);
     const refreshToken = this.jwtService.sign(payload, {
