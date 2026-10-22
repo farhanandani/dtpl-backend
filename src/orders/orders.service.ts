@@ -11,7 +11,12 @@ import {
   UniqueConstraintViolationException,
 } from '@mikro-orm/core';
 import { Order } from './entities/order.entity';
-import { CreateOrderDto, RejectOrderDto } from './dto/order.dto';
+import {
+  CreateOrderDto,
+  OrderView,
+  OrdersQueryDto,
+  RejectOrderDto,
+} from './dto/order.dto';
 import { Kitchen } from '@App/kitchen/entities/kitchen.entity';
 import { Product } from '@App/products/entities/product.entity';
 import { Tengkulak } from '@App/tengkulak/entities/tengkulak.entity';
@@ -19,7 +24,6 @@ import { User } from '@App/users/entities/user.entity';
 import { OrderStatus } from '@App/enum/order-status.enum';
 import { UserRole } from '@App/enum/role.enum';
 import type { AuthenticatedUser } from '@App/common/decorators/current-user.decorator';
-import { PaginationDto } from '@App/common/dto/pagination.dto';
 import { requireCallerKitchen } from '@App/common/utils/kitchen-scope.util';
 import { getOrCreateTengkulakProfile } from '@App/common/utils/tengkulak-profile.util';
 import { recordStockMovement } from '@App/products/stock-movement.util';
@@ -27,6 +31,11 @@ import { StockMovementType } from '@App/enum/stock-movement-type.enum';
 
 const ORDER_POPULATE = ['kitchen', 'tengkulak', 'product', 'product.satuan'] as const;
 const ORDER_NUMBER_ATTEMPTS = 3;
+
+const VIEW_STATUSES: Record<OrderView, OrderStatus[]> = {
+  aktif: [OrderStatus.MENUNGGU, OrderStatus.DIPROSES, OrderStatus.DIKIRIM],
+  riwayat: [OrderStatus.SELESAI, OrderStatus.DITOLAK],
+};
 
 const STATUS_LABEL: Record<OrderStatus, string> = {
   [OrderStatus.MENUNGGU]: 'Menunggu Konfirmasi',
@@ -48,27 +57,46 @@ export class OrdersService {
   constructor(private readonly em: EntityManager) {}
 
   // Dapur melihat pesanan dapurnya, tengkulak melihat pesanan masuk untuknya. Terbaru dulu.
-  async findAll(caller: AuthenticatedUser, { page, limit }: PaginationDto) {
-    let where: FilterQuery<Order>;
+  async findAll(
+    caller: AuthenticatedUser,
+    { page, limit, view, status }: OrdersQueryDto,
+  ) {
+    let scope: { column: 'kitchen_id' | 'tengkulak_id'; id: string };
     if (
       caller.roles.includes(UserRole.AKUNTAN_DAPUR) ||
       caller.roles.includes(UserRole.KEPALA_DAPUR)
     ) {
       const kitchen = await requireCallerKitchen(this.em, caller.userId);
-      where = { kitchen: kitchen.id };
+      scope = { column: 'kitchen_id', id: kitchen.id };
     } else {
       const user = await this.em.findOneOrFail(User, { id: caller.userId });
       const tengkulak = await getOrCreateTengkulakProfile(this.em, user);
       await this.em.flush();
-      where = { tengkulak: tengkulak.id };
+      scope = { column: 'tengkulak_id', id: tengkulak.id };
     }
 
-    const [orders, total] = await this.em.findAndCount(Order, where, {
-      populate: ORDER_POPULATE,
-      orderBy: { createdAt: 'desc' },
-      limit,
-      offset: (page - 1) * limit,
-    });
+    const where: FilterQuery<Order> =
+      scope.column === 'kitchen_id'
+        ? { kitchen: scope.id }
+        : { tengkulak: scope.id };
+    const statuses = view ? VIEW_STATUSES[view] : undefined;
+    if (status) {
+      // Status di luar tab yang dipilih sengaja menghasilkan daftar kosong.
+      where.status = statuses && !statuses.includes(status) ? { $in: [] } : status;
+    } else if (statuses) {
+      where.status = { $in: statuses };
+    }
+
+    const [[orders, total], summary] = await Promise.all([
+      this.em.findAndCount(Order, where, {
+        populate: ORDER_POPULATE,
+        // Riwayat diurutkan dari yang terakhir selesai/ditolak.
+        orderBy: view === 'riwayat' ? { updatedAt: 'desc' } : { createdAt: 'desc' },
+        limit,
+        offset: (page - 1) * limit,
+      }),
+      this.summarize(scope),
+    ]);
     return {
       items: orders.map((o) => this.serialize(o)),
       meta: {
@@ -77,7 +105,31 @@ export class OrdersService {
         limit,
         totalPages: total === 0 ? 0 : Math.ceil(total / limit),
       },
+      summary,
     };
+  }
+
+  // Jumlah pesanan per status dan total nilai pesanan selesai, dari semua pesanan pemanggil.
+  private async summarize(scope: {
+    column: 'kitchen_id' | 'tengkulak_id';
+    id: string;
+  }) {
+    const rows: { status: OrderStatus; count: number | string; total: number | string }[] =
+      await this.em
+        .getConnection()
+        .execute(
+          `SELECT status, COUNT(*) AS count, COALESCE(SUM(total_price), 0) AS total FROM orders WHERE ${scope.column} = ? GROUP BY status`,
+          [scope.id],
+        );
+    const counts = Object.fromEntries(
+      Object.values(OrderStatus).map((s) => [s, 0]),
+    ) as Record<OrderStatus, number>;
+    let completedValue = 0;
+    for (const row of rows) {
+      counts[row.status] = Number(row.count);
+      if (row.status === OrderStatus.SELESAI) completedValue = Number(row.total);
+    }
+    return { counts, completedValue };
   }
 
   async create(caller: AuthenticatedUser, dto: CreateOrderDto) {
