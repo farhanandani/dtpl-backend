@@ -22,6 +22,8 @@ import type { AuthenticatedUser } from '@App/common/decorators/current-user.deco
 import { PaginationDto } from '@App/common/dto/pagination.dto';
 import { requireCallerKitchen } from '@App/common/utils/kitchen-scope.util';
 import { getOrCreateTengkulakProfile } from '@App/common/utils/tengkulak-profile.util';
+import { recordStockMovement } from '@App/products/stock-movement.util';
+import { StockMovementType } from '@App/enum/stock-movement-type.enum';
 
 const ORDER_POPULATE = ['kitchen', 'tengkulak', 'product', 'product.satuan'] as const;
 const ORDER_NUMBER_ATTEMPTS = 3;
@@ -126,6 +128,13 @@ export class OrdersService {
           { lockMode: LockMode.PESSIMISTIC_WRITE },
         );
         product.stock += order.quantity;
+        recordStockMovement(em, product, {
+          type: StockMovementType.PESANAN_DITOLAK,
+          quantity: order.quantity,
+          note: `Pesanan ${order.orderNumber} ditolak, stok dikembalikan`,
+          orderId: order.id,
+          createdById: caller.userId,
+        });
       },
     });
   }
@@ -172,10 +181,11 @@ export class OrdersService {
 
     product.stock -= dto.quantity;
 
+    const kitchen = await em.findOneOrFail(Kitchen, { id: kitchenId });
     const order = em.create(Order, {
       orderNumber: await this.nextOrderNumber(em),
       status: OrderStatus.MENUNGGU,
-      kitchen: em.getReference(Kitchen, kitchenId),
+      kitchen,
       tengkulak: product.tengkulak,
       product,
       quantity: dto.quantity,
@@ -186,6 +196,13 @@ export class OrdersService {
       createdBy: em.getReference(User, caller.userId),
     });
     em.persist(order);
+    recordStockMovement(em, product, {
+      type: StockMovementType.PESANAN,
+      quantity: -dto.quantity,
+      note: `Pesanan ${order.orderNumber} dari ${kitchen.name}`,
+      orderId: order.id,
+      createdById: caller.userId,
+    });
     await em.flush();
 
     return order.id;

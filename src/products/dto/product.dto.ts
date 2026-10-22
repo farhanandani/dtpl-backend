@@ -11,7 +11,9 @@ import {
   IsPositive,
   IsString,
   IsUUID,
+  MaxLength,
   Min,
+  ValidateIf,
 } from 'class-validator';
 import { PaginationDto } from '@App/common/dto/pagination.dto';
 
@@ -55,6 +57,15 @@ export class CreateProductDto {
   @IsString()
   description?: string;
 
+  @ApiPropertyOptional({
+    example: 20,
+    description: 'Batas stok minimum. Peringatan muncul kalau stok di bawah angka ini.',
+  })
+  @IsOptional()
+  @IsInt({ message: 'Batas stok minimum harus bilangan bulat' })
+  @Min(0, { message: 'Batas stok minimum tidak boleh negatif' })
+  lowStockThreshold?: number;
+
   @ApiProperty({ example: true })
   @IsBoolean()
   isVisible!: boolean;
@@ -80,6 +91,32 @@ export class AddStockDto {
   @IsInt()
   @IsPositive({ message: 'Jumlah stok harus lebih dari 0' })
   quantity!: number;
+
+  @ApiPropertyOptional({ example: 'Panen kebun blok A' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(255, { message: 'Catatan maksimal 255 karakter' })
+  note?: string;
+}
+
+export class SetLowStockThresholdDto {
+  @ApiProperty({
+    example: 20,
+    nullable: true,
+    description: 'Batas stok minimum. null = matikan peringatan.',
+  })
+  @ValidateIf((dto: SetLowStockThresholdDto) => dto.lowStockThreshold !== null)
+  @IsInt({ message: 'Batas stok minimum harus bilangan bulat' })
+  @Min(0, { message: 'Batas stok minimum tidak boleh negatif' })
+  lowStockThreshold!: number | null;
+}
+
+export class MyProductsQueryDto extends PaginationDto {
+  @ApiPropertyOptional({ description: 'true: hanya produk yang stoknya di bawah batas minimum' })
+  @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true')
+  @IsBoolean()
+  lowStock?: boolean;
 }
 
 export class CatalogQueryDto extends PaginationDto {
