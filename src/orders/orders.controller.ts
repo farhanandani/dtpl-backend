@@ -36,6 +36,16 @@ export class OrdersController {
     return this.ordersService.findAll(caller, dto);
   }
 
+  @Get(':orderId')
+  @Roles(UserRole.AKUNTAN_DAPUR, UserRole.KEPALA_DAPUR, UserRole.TENGKULAK)
+  @ApiOperation({ summary: 'Detail pesanan beserta riwayat perubahan status' })
+  findOne(
+    @CurrentUser() caller: AuthenticatedUser,
+    @Param('orderId', ParseUUIDPipe) orderId: string,
+  ) {
+    return this.ordersService.findOne(caller, orderId);
+  }
+
   @Post()
   @Roles(UserRole.AKUNTAN_DAPUR)
   @ApiOperation({ summary: 'Buat pesanan (stok produk langsung berkurang)' })

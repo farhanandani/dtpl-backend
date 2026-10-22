@@ -11,6 +11,7 @@ import {
   UniqueConstraintViolationException,
 } from '@mikro-orm/core';
 import { Order } from './entities/order.entity';
+import { OrderStatusLog } from './entities/order-status-log.entity';
 import {
   CreateOrderDto,
   OrderView,
@@ -257,6 +258,7 @@ export class OrdersService {
       createdBy: em.getReference(User, caller.userId),
     });
     em.persist(order);
+    this.logStatus(em, order, caller.userId);
     recordStockMovement(em, product, {
       type: StockMovementType.PESANAN,
       quantity: -dto.quantity,
@@ -267,6 +269,54 @@ export class OrdersService {
     await em.flush();
 
     return order.id;
+  }
+
+  // Dapur pemilik dan tengkulak penyedia saja yang boleh melihat.
+  async findOne(caller: AuthenticatedUser, orderId: string) {
+    const order = await this.findOrderOrFail(orderId);
+    const isDapur =
+      caller.roles.includes(UserRole.AKUNTAN_DAPUR) ||
+      caller.roles.includes(UserRole.KEPALA_DAPUR);
+    if (isDapur) {
+      const kitchen = await requireCallerKitchen(this.em, caller.userId);
+      if (order.kitchen.id !== kitchen.id) {
+        throw new NotFoundException('Pesanan tidak ditemukan');
+      }
+    } else if (order.tengkulak.getEntity().user?.id !== caller.userId) {
+      throw new NotFoundException('Pesanan tidak ditemukan');
+    }
+
+    const logs = await this.em.find(
+      OrderStatusLog,
+      { order: order.id },
+      { populate: ['changedBy'], orderBy: { changedAt: 'asc' } },
+    );
+    return {
+      ...this.serialize(order),
+      timeline: logs.map((log) => ({
+        status: log.status,
+        note: log.note,
+        changedAt: log.changedAt,
+        changedByName: log.changedBy?.getEntity().name ?? null,
+      })),
+    };
+  }
+
+  // Tidak flush; ikut transaksi perubahan status.
+  private logStatus(
+    em: EntityManager,
+    order: Order,
+    changedById: string,
+    note?: string | null,
+  ) {
+    em.persist(
+      em.create(OrderStatusLog, {
+        order,
+        status: order.status,
+        note: note ?? null,
+        changedBy: em.getReference(User, changedById),
+      }),
+    );
   }
 
   // Format PO-YYMM-NNN, urut per bulan.
@@ -314,6 +364,7 @@ export class OrdersService {
 
       order.status = options.to;
       await options.apply?.(order, em);
+      this.logStatus(em, order, caller.userId, order.rejectionReason);
     });
 
     return this.serialize(await this.findOrderOrFail(orderId));
