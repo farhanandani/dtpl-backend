@@ -1,12 +1,42 @@
-import { ApiProperty, PartialType } from '@nestjs/swagger';
-import { CreateUsersDto } from './create-user.dto';
-import { IsArray, IsEnum, IsOptional } from 'class-validator';
-import { UserRole } from '@App/enum/role.enum';
+import { ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  IsArray,
+  IsEmail,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Matches,
+} from 'class-validator';
+import {
+  PASSWORD_MESSAGE,
+  PASSWORD_PATTERN,
+} from '@App/common/constants/password.constant';
 
-export class UpdateUsersDto extends PartialType(CreateUsersDto) {
-  @ApiProperty({ example: [UserRole.KEPALA_DAPUR], isArray: true, enum: UserRole })
-  @IsArray()
-  @IsEnum(UserRole, { each: true })
+// Role tidak dapat diubah setelah akun dibuat.
+export class UpdateUsersDto {
+  @ApiPropertyOptional({ example: 'John Doe' })
   @IsOptional()
-  roles?: UserRole[];
+  @IsString()
+  @IsNotEmpty()
+  name?: string;
+
+  @ApiPropertyOptional({ example: 'john@example.com' })
+  @IsOptional()
+  @IsEmail({}, { message: 'Format email tidak valid' })
+  email?: string;
+
+  @ApiPropertyOptional({ example: 'rahasia123' })
+  @IsOptional()
+  @Matches(PASSWORD_PATTERN, { message: PASSWORD_MESSAGE })
+  password?: string;
+
+  @ApiPropertyOptional({
+    type: [String],
+    description: 'Hanya Superadmin.',
+  })
+  @IsOptional()
+  @IsArray()
+  @IsUUID('all', { each: true })
+  kitchenIds?: string[];
 }

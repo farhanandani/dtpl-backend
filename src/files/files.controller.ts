@@ -17,6 +17,8 @@ import { FilesService } from './files.service';
 import { JwtAuthGuard } from '@App/auth/guards/jwt-auth.guard';
 import { PaginationDto } from '@App/common/dto/pagination.dto';
 import { SignedUrlQueryDto } from './dto/signed-url-query.dto';
+import { CurrentUser } from '@App/common/decorators/current-user.decorator';
+import type { AuthenticatedUser } from '@App/common/decorators/current-user.decorator';
 
 const ALLOWED_FILE_TYPES =
   /^(application\/pdf|application\/msword|application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document|application\/vnd\.ms-excel|application\/vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet|image\/jpeg|image\/png)$/;
@@ -51,8 +53,9 @@ export class FilesController {
         .build({ errorHttpStatusCode: HttpStatus.BAD_REQUEST }),
     )
     file: Express.Multer.File,
+    @CurrentUser() currentUser: AuthenticatedUser,
   ) {
-    return this.filesService.upload(file);
+    return this.filesService.upload(file, currentUser.userId);
   }
 
   @Get()

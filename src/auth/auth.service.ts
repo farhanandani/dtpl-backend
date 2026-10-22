@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
+import { EntityManager } from '@mikro-orm/core';
 import * as bcrypt from 'bcrypt';
 import { randomBytes } from 'crypto';
 import { UsersService } from '@App/users/users.service';
@@ -14,9 +15,12 @@ import { LoginDto } from './dto/login.dto';
 import { RefreshTokenDto } from './dto/refresh-token.dto';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
+import { ActivateAccountDto } from './dto/activate-account.dto';
 import { User } from '@App/users/entities/user.entity';
+import { UserStatus } from '@App/enum/user-status.enum';
 import { hashToken } from '@App/common/utils/hash-token.util';
-import { UserRole } from '@App/enum/role.enum';
+import { SALT_ROUNDS } from '@App/common/constants/password.constant';
+import type { JwtPayload } from './strategies/jwt.strategy';
 
 const RESET_PASSWORD_EXPIRES_IN_MINUTES = 15;
 const RESET_PASSWORD_COOLDOWN_SECONDS = 60;
@@ -27,12 +31,6 @@ export interface AuthTokens {
   id: string;
 }
 
-interface JwtPayload {
-  sub: string;
-  roles: UserRole[];
-  tokenVersion: number;
-}
-
 @Injectable()
 export class AuthService {
   constructor(
@@ -40,6 +38,7 @@ export class AuthService {
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
     private readonly emailService: EmailService,
+    private readonly em: EntityManager,
   ) {}
 
   async login(dto: LoginDto): Promise<AuthTokens> {
@@ -48,16 +47,20 @@ export class AuthService {
       throw new UnauthorizedException('Email atau password salah');
     }
 
+    if (user.status === UserStatus.MENUNGGU_AKTIVASI) {
+      throw new UnauthorizedException(
+        'Akun belum diaktifkan. Buka link aktivasi yang dikirim ke email Anda.',
+      );
+    }
+
     const isPasswordValid = await bcrypt.compare(dto.password, user.password);
     if (!isPasswordValid) {
       throw new UnauthorizedException('Email atau password salah');
     }
 
-    return this.issueTokens(
-      user.id,
-      user.roles.getItems().map((r) => r.name),
-      user.tokenVersion,
-    );
+    // Single-login: access token di perangkat lain langsung tidak berlaku.
+    user.tokenVersion += 1;
+    return this.issueTokens(user);
   }
 
   async refresh(dto: RefreshTokenDto): Promise<AuthTokens> {
@@ -68,6 +71,7 @@ export class AuthService {
       throw new UnauthorizedException('Refresh token tidak valid');
     }
 
+    // Pesan sengaja tanpa kata "kedaluwarsa": frontend membacanya sebagai "login di perangkat lain".
     const isRefreshTokenValid =
       hashToken(dto.refreshToken) === user.refreshTokenHash;
     if (!isRefreshTokenValid) {
@@ -75,31 +79,26 @@ export class AuthService {
     }
 
     // Rotasi: refresh token lama otomatis tidak berlaku lagi begitu yang baru diterbitkan.
-    return this.issueTokens(
-      user.id,
-      user.roles.getItems().map((r) => r.name),
-      user.tokenVersion,
-    );
+    return this.issueTokens(user);
   }
 
+  // tokenVersion dinaikkan supaya accessToken yang sudah terbit langsung ditolak JwtStrategy.
   async logout(userId: string): Promise<void> {
-    await this.usersService.revokeTokens(userId);
+    const user = await this.em.findOneOrFail(User, { id: userId });
+    user.refreshTokenHash = null;
+    user.tokenVersion += 1;
+    await this.em.flush();
   }
 
-  async getProfile(userId: string): Promise<User> {
-    const user = await this.usersService.findById(userId);
-    if (!user) {
-      throw new UnauthorizedException('User tidak ditemukan');
-    }
-
-    return user;
+  async getProfile(userId: string) {
+    return this.usersService.getProfile(userId);
   }
 
   async forgotPassword(dto: ForgotPasswordDto): Promise<void> {
     const user = await this.usersService.findByEmail(dto.email);
-    if (!user) {
-      // Sengaja tidak throw — supaya endpoint ini tidak bisa dipakai untuk
-      // mengecek email mana saja yang terdaftar.
+    // Sengaja tidak throw — supaya endpoint ini tidak bisa dipakai untuk
+    // mengecek email mana saja yang terdaftar. Akun yang belum aktif pakai link aktivasi.
+    if (!user || user.status !== UserStatus.AKTIF) {
       return;
     }
 
@@ -117,15 +116,11 @@ export class AuthService {
     }
 
     const token = randomBytes(32).toString('hex');
-    const expiresAt = new Date(
+    user.resetPasswordTokenHash = hashToken(token);
+    user.resetPasswordExpiresAt = new Date(
       Date.now() + RESET_PASSWORD_EXPIRES_IN_MINUTES * 60 * 1000,
     );
-
-    await this.usersService.setResetPasswordToken(
-      user.id,
-      hashToken(token),
-      expiresAt,
-    );
+    await this.em.flush();
 
     const resetUrl = `${this.configService.get<string>('frontendUrl')}/reset-password?token=${token}`;
 
@@ -138,9 +133,9 @@ export class AuthService {
   }
 
   async resetPassword(dto: ResetPasswordDto): Promise<void> {
-    const user = await this.usersService.findByResetPasswordTokenHash(
-      hashToken(dto.token),
-    );
+    const user = await this.em.findOne(User, {
+      resetPasswordTokenHash: hashToken(dto.token),
+    });
 
     const isExpired =
       !user?.resetPasswordExpiresAt || user.resetPasswordExpiresAt < new Date();
@@ -151,15 +146,43 @@ export class AuthService {
       );
     }
 
-    await this.usersService.resetPassword(user.id, dto.newPassword);
+    user.password = await bcrypt.hash(dto.newPassword, SALT_ROUNDS);
+    user.resetPasswordTokenHash = null;
+    user.resetPasswordExpiresAt = null;
+    // Semua sesi lama dikeluarkan.
+    user.refreshTokenHash = null;
+    user.tokenVersion += 1;
+    await this.em.flush();
   }
 
-  private async issueTokens(
-    userId: string,
-    roles: UserRole[],
-    tokenVersion: number,
-  ): Promise<AuthTokens> {
-    const payload: JwtPayload = { sub: userId, roles, tokenVersion };
+  async activate(dto: ActivateAccountDto) {
+    const user = await this.em.findOne(User, {
+      activationTokenHash: hashToken(dto.token),
+    });
+    if (
+      !user ||
+      !user.activationExpiresAt ||
+      user.activationExpiresAt < new Date()
+    ) {
+      throw new BadRequestException(
+        'Link aktivasi tidak valid atau sudah kedaluwarsa. Minta link baru ke admin dapur.',
+      );
+    }
+
+    user.password = await bcrypt.hash(dto.password, SALT_ROUNDS);
+    user.status = UserStatus.AKTIF;
+    user.activationTokenHash = null;
+    user.activationExpiresAt = null;
+    await this.em.flush();
+
+    return { message: 'Akun berhasil diaktifkan' };
+  }
+
+  private async issueTokens(user: User): Promise<AuthTokens> {
+    const payload: JwtPayload = {
+      sub: user.id,
+      tokenVersion: user.tokenVersion,
+    };
 
     const accessToken = this.jwtService.sign(payload);
     const refreshToken = this.jwtService.sign(payload, {
@@ -167,12 +190,10 @@ export class AuthService {
       expiresIn: this.configService.get<string>('jwt.refreshExpiresIn') as any,
     });
 
-    await this.usersService.updateRefreshTokenHash(
-      userId,
-      hashToken(refreshToken),
-    );
+    user.refreshTokenHash = hashToken(refreshToken);
+    await this.em.flush();
 
-    return { accessToken, refreshToken, id: userId };
+    return { accessToken, refreshToken, id: user.id };
   }
 
   private async verifyRefreshToken(token: string): Promise<JwtPayload> {

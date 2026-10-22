@@ -16,7 +16,7 @@ export class FilesService {
     private readonly filesRepository: EntityRepository<Files>,
     private readonly storageService: StorageService,
   ) {}
-  async upload(file: Express.Multer.File) {
+  async upload(file: Express.Multer.File, uploadedById: string) {
     const extension = file.originalname.includes('.')
       ? file.originalname.slice(file.originalname.lastIndexOf('.') + 1)
       : '';
@@ -34,6 +34,7 @@ export class FilesService {
         objectKey,
         mimeType: file.mimetype,
         size: BigInt(file.size),
+        uploadedBy: uploadedById,
       });
 
       await this.filesRepository.getEntityManager().persist(fileEntity);
@@ -104,6 +105,7 @@ export class FilesService {
       objectKey: file.objectKey,
       mimeType: file.mimeType,
       size: file.size.toString(),
+      uploadedBy: file.uploadedBy?.id ?? null,
     };
   }
 

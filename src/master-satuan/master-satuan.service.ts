@@ -1,4 +1,8 @@
-import { ConflictException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+} from '@nestjs/common';
 import { InjectRepository } from '@mikro-orm/nestjs';
 import { EntityRepository } from '@mikro-orm/core';
 import { MasterSatuan } from './entities/master-satuan.entity';
@@ -7,6 +11,7 @@ import { UpdateMasterSatuanDto } from './dto/update-master-satuan.dto';
 import { PaginationDto } from '@App/common/dto/pagination.dto';
 import { paginate } from '@App/common/utils/paginate.util';
 import { normalizeWhitespace } from '@App/common/utils/normalize-text.util';
+import { Product } from '@App/products/entities/product.entity';
 
 @Injectable()
 export class MasterSatuanService {
@@ -22,6 +27,7 @@ export class MasterSatuanService {
     const masterSatuan = this.masterSatuanRepository.create({
       name,
       symbol: dto.symbol,
+      type: dto.type,
       description: dto.description,
     });
 
@@ -53,6 +59,15 @@ export class MasterSatuanService {
     if (dto.symbol) {
       masterSatuan.symbol = dto.symbol;
     }
+    if (dto.type && dto.type !== masterSatuan.type) {
+      // Produk satuan turunan menyimpan gramPerUnit, jadi jenis dikunci begitu satuan dipakai.
+      if ((await this.countProducts(masterSatuan.id)) > 0) {
+        throw new BadRequestException(
+          'Jenis tidak dapat diubah karena satuan sudah dipakai produk.',
+        );
+      }
+      masterSatuan.type = dto.type;
+    }
     if (dto.description !== undefined) {
       masterSatuan.description = dto.description;
     }
@@ -64,10 +79,21 @@ export class MasterSatuanService {
 
   async remove(id: string) {
     const masterSatuan = await this.findMasterSatuanOrFail(id);
+    if ((await this.countProducts(masterSatuan.id)) > 0) {
+      throw new ConflictException(
+        'Satuan masih dipakai produk. Ubah atau hapus produknya terlebih dahulu.',
+      );
+    }
     await this.masterSatuanRepository.getEntityManager().remove(masterSatuan);
     await this.masterSatuanRepository.getEntityManager().flush();
 
     return `Success delete master satuan ${masterSatuan.name}`;
+  }
+
+  private countProducts(satuanId: string): Promise<number> {
+    return this.masterSatuanRepository
+      .getEntityManager()
+      .count(Product, { satuan: satuanId });
   }
 
   private async findMasterSatuanOrFail(id: string): Promise<MasterSatuan> {
@@ -103,6 +129,7 @@ export class MasterSatuanService {
       updatedAt: masterSatuan.updatedAt,
       name: masterSatuan.name,
       symbol: masterSatuan.symbol,
+      type: masterSatuan.type,
       description: masterSatuan.description,
     };
   }

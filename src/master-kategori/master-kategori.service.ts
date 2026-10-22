@@ -8,6 +8,7 @@ import { UpdateMasterKategoriDto } from './dto/update-master-kategori.dto';
 import { PaginationDto } from '@App/common/dto/pagination.dto';
 import { paginate } from '@App/common/utils/paginate.util';
 import { normalizeWhitespace } from '@App/common/utils/normalize-text.util';
+import { Product } from '@App/products/entities/product.entity';
 
 @Injectable()
 export class MasterKategoriService {
@@ -76,6 +77,15 @@ export class MasterKategoriService {
     if (subKategoriCount > 0) {
       throw new ConflictException(
         'Kategori masih memiliki sub-kategori. Hapus atau pindahkan sub-kategorinya terlebih dahulu.',
+      );
+    }
+
+    const productCount = await this.masterKategoriRepository
+      .getEntityManager()
+      .count(Product, { kategori: id });
+    if (productCount > 0) {
+      throw new ConflictException(
+        'Kategori masih dipakai produk. Ubah atau hapus produknya terlebih dahulu.',
       );
     }
 

@@ -1,155 +1,365 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
+  NotFoundException,
 } from '@nestjs/common';
-import { InjectRepository } from '@mikro-orm/nestjs';
-import { EntityRepository } from '@mikro-orm/core';
+import { EntityManager, FilterQuery } from '@mikro-orm/core';
 import * as bcrypt from 'bcrypt';
 import { User } from './entities/user.entity';
-import { Role } from '@App/roles/entities/role.entity';
 import { CreateUsersDto } from './dto/create-user.dto';
 import { UpdateUsersDto } from './dto/update-user.dto';
-import { PaginationDto } from '@App/common/dto/pagination.dto';
-import { paginate, PaginatedResult } from '@App/common/utils/paginate.util';
+import { ListUsersDto } from './dto/list-users.dto';
+import { primaryRoleOf, roleNamesOf, serializeUser } from './user.serializer';
+import { Role } from '@App/roles/entities/role.entity';
+import { Kitchen } from '@App/kitchen/entities/kitchen.entity';
+import { Tengkulak } from '@App/tengkulak/entities/tengkulak.entity';
 import { UserRole } from '@App/enum/role.enum';
+import { UserStatus } from '@App/enum/user-status.enum';
+import type { AuthenticatedUser } from '@App/common/decorators/current-user.decorator';
+import { SALT_ROUNDS } from '@App/common/constants/password.constant';
+import { hashToken } from '@App/common/utils/hash-token.util';
+import { generateRandomToken } from '@App/common/utils/random-token.util';
+import { getOrCreateTengkulakProfile } from '@App/common/utils/tengkulak-profile.util';
+import {
+  findKitchensForUser,
+  findKitchensForUsers,
+  KitchenRef,
+  requireCallerKitchen,
+} from '@App/common/utils/kitchen-scope.util';
+import { EmailService } from '@App/email/email.service';
 
-const SALT_ROUNDS = 10;
+const ACTIVATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 @Injectable()
 export class UsersService {
   constructor(
-    @InjectRepository(User)
-    private readonly userRepository: EntityRepository<User>,
-    @InjectRepository(Role)
-    private readonly roleRepository: EntityRepository<Role>,
+    private readonly em: EntityManager,
+    private readonly emailService: EmailService,
   ) {}
 
   async findByEmail(email: string): Promise<User | null> {
-    return this.userRepository.findOne({ email }, { populate: ['roles'] });
+    return this.em.findOne(User, { email }, { populate: ['roles'] });
   }
 
   async findById(userId: string): Promise<User | null> {
-    return this.userRepository.findOne({ id: userId }, { populate: ['roles'] });
+    return this.em.findOne(User, { id: userId }, { populate: ['roles'] });
   }
 
-  async findAll(dto: PaginationDto): Promise<PaginatedResult<User>> {
-    return paginate(this.userRepository, dto, undefined, {
+  async getProfile(userId: string) {
+    const user = await this.findById(userId);
+    if (!user) {
+      throw new NotFoundException('User tidak ditemukan');
+    }
+    return serializeUser(user, await findKitchensForUser(this.em, user.id));
+  }
+
+  async findAll(caller: AuthenticatedUser, dto: ListUsersDto) {
+    const where: FilterQuery<User> = {};
+
+    if (!caller.roles.includes(UserRole.ADMIN)) {
+      const kitchen = await requireCallerKitchen(this.em, caller.userId);
+      where.id = { $in: await this.findUserIdsInKitchen(kitchen) };
+    }
+    if (dto.search) {
+      const pattern = `%${dto.search}%`;
+      where.$or = [{ name: { $like: pattern } }, { email: { $like: pattern } }];
+    }
+    if (dto.role) {
+      where.roles = { name: dto.role };
+    }
+
+    const [users, total] = await this.em.findAndCount(User, where, {
       populate: ['roles'],
+      populateWhere: 'all',
+      orderBy: { createdAt: 'desc' },
+      limit: dto.limit,
+      offset: (dto.page - 1) * dto.limit,
     });
-  }
-
-  async findOne(userId: string): Promise<User> {
-    return this.userRepository.findOneOrFail(
-      { id: userId },
-      { populate: ['roles'] },
-    );
-  }
-
-  async create(dto: CreateUsersDto): Promise<User> {
-    const existing = await this.findByEmail(dto.email);
-    if (existing) {
-      throw new ConflictException('Email sudah terdaftar');
-    }
-
-    const hashedPassword = await bcrypt.hash(dto.password, SALT_ROUNDS);
-
-    const user = this.userRepository.create({
-      email: dto.email,
-      password: hashedPassword,
-      name: dto.name,
-      roles: [],
-    });
-
-    await this.userRepository.getEntityManager().persist(user);
-    await this.userRepository.getEntityManager().flush();
-
-    return user;
-  }
-
-  async update(userId: string, dto: UpdateUsersDto): Promise<User> {
-    const user = await this.userRepository.findOneOrFail(
-      { id: userId },
-      { populate: ['roles', 'kitchen'] },
+    const kitchens = await findKitchensForUsers(
+      this.em,
+      users.map((u) => u.id),
     );
 
-    if (dto.password) {
-      dto.password = await bcrypt.hash(dto.password, SALT_ROUNDS);
-    }
+    return {
+      items: users.map((u) => serializeUser(u, kitchens.get(u.id) ?? [])),
+      meta: {
+        total,
+        page: dto.page,
+        limit: dto.limit,
+        totalPages: total === 0 ? 0 : Math.ceil(total / dto.limit),
+      },
+    };
+  }
 
-    const { roles, ...rest } = dto;
-    this.userRepository.assign(user, rest);
+  async create(caller: AuthenticatedUser, dto: CreateUsersDto) {
+    let kitchenIds = dto.kitchenIds ?? [];
 
-    if (roles) {
-      const isRemovingKepalaDapur =
-        user.kitchen && !roles.includes(UserRole.KEPALA_DAPUR);
-      if (isRemovingKepalaDapur) {
-        throw new BadRequestException(
-          'User ini masih jadi kepala dapur di sebuah dapur. Lepas dulu dari dapur itu sebelum copot role kepala_dapur',
+    if (!caller.roles.includes(UserRole.ADMIN)) {
+      if (dto.role === UserRole.ADMIN) {
+        throw new ForbiddenException(
+          'Akuntan Dapur tidak dapat membuat akun Superadmin',
         );
       }
-
-      const roleEntities = await this.roleRepository.find({
-        name: { $in: roles },
-      });
-      user.roles.set(roleEntities);
+      // Akuntan Dapur selalu menambah akun ke dapurnya sendiri.
+      const kitchen = await requireCallerKitchen(this.em, caller.userId);
+      kitchenIds = [kitchen.id];
     }
 
-    await this.userRepository.getEntityManager().flush();
+    const { user, activationToken } = await this.createPendingUser({
+      name: dto.name,
+      email: dto.email,
+      role: dto.role,
+    });
+    await this.assignKitchens(user, dto.role, kitchenIds, []);
+    await this.em.flush();
 
-    return user;
+    await this.emailService.sendActivation(user.email, user.name, activationToken);
+    return serializeUser(user, await findKitchensForUser(this.em, user.id));
   }
 
-  async remove(userId: string) {
-    const user = await this.userRepository.findOneOrFail({ id: userId });
-    await this.userRepository.getEntityManager().remove(user);
-    await this.userRepository.getEntityManager().flush();
+  async update(caller: AuthenticatedUser, userId: string, dto: UpdateUsersDto) {
+    const user = await this.findTargetUser(caller, userId);
+
+    if (dto.kitchenIds !== undefined && !caller.roles.includes(UserRole.ADMIN)) {
+      throw new ForbiddenException(
+        'Hanya Superadmin yang dapat mengubah penugasan dapur',
+      );
+    }
+
+    if (dto.email !== undefined && dto.email !== user.email) {
+      await this.ensureEmailAvailable(dto.email, user.id);
+      user.email = dto.email;
+    }
+    if (dto.name !== undefined) {
+      user.name = dto.name;
+    }
+    if (dto.password) {
+      user.password = await bcrypt.hash(dto.password, SALT_ROUNDS);
+    }
+
+    const role = primaryRoleOf(user);
+    if (dto.kitchenIds !== undefined && role) {
+      const current = await findKitchensForUser(this.em, user.id);
+      await this.assignKitchens(user, role, dto.kitchenIds, current);
+    }
+
+    // Profil Tengkulak ikut sinkron dengan akunnya.
+    if (roleNamesOf(user).includes(UserRole.TENGKULAK)) {
+      const profile = await this.em.findOne(Tengkulak, { user: user.id });
+      if (profile) {
+        profile.name = user.name;
+        profile.email = user.email;
+      }
+    }
+
+    await this.em.flush();
+    return serializeUser(user, await findKitchensForUser(this.em, user.id));
+  }
+
+  async remove(caller: AuthenticatedUser, userId: string) {
+    if (userId === caller.userId) {
+      throw new BadRequestException('Anda tidak dapat menghapus akun sendiri');
+    }
+
+    const user = await this.findById(userId);
+    if (!user) {
+      throw new NotFoundException('User tidak ditemukan');
+    }
+
+    const kepalaOf = await this.em.findOne(Kitchen, { kepalaDapur: user.id });
+    if (kepalaOf) {
+      throw new ConflictException(
+        `Pengguna ini masih menjadi Kepala Dapur ${kepalaOf.name}. Hapus dapurnya dulu.`,
+      );
+    }
+
+    // Relasi lain dibereskan FK: user_roles & kitchen_akuntan cascade,
+    // tengkulak.user / files.uploaded_by / orders.created_by jadi NULL.
+    await this.em.remove(user).flush();
 
     return `Success delete user ${user.name}`;
+  }
+
+  async resendActivation(caller: AuthenticatedUser, userId: string) {
+    const user = await this.findTargetUser(caller, userId);
+    if (user.status !== UserStatus.MENUNGGU_AKTIVASI) {
+      throw new BadRequestException('Akun ini sudah aktif');
+    }
+
+    const token = this.setActivationToken(user);
+    await this.em.flush();
+
+    await this.emailService.sendActivation(user.email, user.name, token);
+    return { message: 'Link aktivasi berhasil dikirim ulang' };
   }
 
   async updateRefreshTokenHash(
     userId: string,
     refreshTokenHash: string | null,
   ): Promise<void> {
-    const user = await this.userRepository.findOneOrFail({ id: userId });
+    const user = await this.em.findOneOrFail(User, { id: userId });
     user.refreshTokenHash = refreshTokenHash;
-    await this.userRepository.getEntityManager().flush();
+    await this.em.flush();
   }
 
-  // Dipanggil saat logout — menaikkan tokenVersion supaya accessToken yang
-  // sudah terbit (dan masih "valid" secara signature/expiry) langsung
-  // ditolak oleh JwtStrategy, tidak nunggu expire sendiri.
-  async revokeTokens(userId: string): Promise<void> {
-    const user = await this.userRepository.findOneOrFail({ id: userId });
-    user.refreshTokenHash = null;
-    user.tokenVersion += 1;
-    await this.userRepository.getEntityManager().flush();
+  // Dipakai juga oleh modul Dapur & Tengkulak. Tidak flush, pemanggil yang flush
+  // lalu mengirim email aktivasi pakai token yang dikembalikan.
+  async createPendingUser(data: { name: string; email: string; role: UserRole }) {
+    await this.ensureEmailAvailable(data.email);
+
+    const role = await this.em.findOne(Role, { name: data.role });
+    if (!role) {
+      throw new BadRequestException(`Role ${data.role} belum ada di database`);
+    }
+
+    const user = this.em.create(User, {
+      name: data.name,
+      email: data.email,
+      // Password acak yang tidak diketahui siapa pun, diganti user saat aktivasi.
+      password: await bcrypt.hash(generateRandomToken(), SALT_ROUNDS),
+      status: UserStatus.MENUNGGU_AKTIVASI,
+      tokenVersion: 0,
+    });
+    user.roles.add(role);
+    const activationToken = this.setActivationToken(user);
+    this.em.persist(user);
+
+    return { user, activationToken };
   }
 
-  async findByResetPasswordTokenHash(
-    resetPasswordTokenHash: string,
-  ): Promise<User | null> {
-    return this.userRepository.findOne({ resetPasswordTokenHash });
+  async ensureEmailAvailable(email: string, exceptUserId?: string) {
+    const existing = await this.em.findOne(User, { email });
+    if (existing && existing.id !== exceptUserId) {
+      throw new ConflictException('Email sudah terdaftar');
+    }
   }
 
-  async setResetPasswordToken(
-    userId: string,
-    resetPasswordTokenHash: string,
-    resetPasswordExpiresAt: Date,
-  ): Promise<void> {
-    const user = await this.userRepository.findOneOrFail({ id: userId });
-    user.resetPasswordTokenHash = resetPasswordTokenHash;
-    user.resetPasswordExpiresAt = resetPasswordExpiresAt;
-    await this.userRepository.getEntityManager().flush();
+  private setActivationToken(user: User): string {
+    const token = generateRandomToken();
+    user.activationTokenHash = hashToken(token);
+    user.activationExpiresAt = new Date(Date.now() + ACTIVATION_TTL_MS);
+    return token;
   }
 
-  async resetPassword(userId: string, newPassword: string): Promise<void> {
-    const user = await this.userRepository.findOneOrFail({ id: userId });
-    user.password = await bcrypt.hash(newPassword, SALT_ROUNDS);
-    user.resetPasswordTokenHash = null;
-    user.resetPasswordExpiresAt = null;
-    user.refreshTokenHash = null;
-    await this.userRepository.getEntityManager().flush();
+  // User yang boleh diubah pemanggil. Akuntan Dapur hanya user di dapurnya, dan bukan Superadmin.
+  private async findTargetUser(caller: AuthenticatedUser, userId: string) {
+    const user = await this.findById(userId);
+    if (!user) {
+      throw new NotFoundException('User tidak ditemukan');
+    }
+
+    if (!caller.roles.includes(UserRole.ADMIN)) {
+      const kitchen = await requireCallerKitchen(this.em, caller.userId);
+      const allowedIds = await this.findUserIdsInKitchen(kitchen);
+      if (!allowedIds.includes(user.id)) {
+        throw new ForbiddenException('User ini bukan anggota dapur Anda');
+      }
+    }
+
+    return user;
+  }
+
+  // Kepala Dapur, Akuntan Dapur, dan Tengkulak (yang punya akun) di satu dapur, tanpa Superadmin.
+  private async findUserIdsInKitchen(kitchen: Kitchen): Promise<string[]> {
+    await this.em.populate(kitchen, ['akuntanDapur']);
+    const tengkulak = await this.em.find(Tengkulak, {
+      kitchens: kitchen.id,
+      user: { $ne: null },
+    });
+
+    const ids = new Set<string>([
+      kitchen.kepalaDapur.id,
+      ...kitchen.akuntanDapur.getItems().map((u) => u.id),
+      ...tengkulak.map((t) => t.user!.id),
+    ]);
+
+    const admins = await this.em.find(User, {
+      id: { $in: [...ids] },
+      roles: { name: UserRole.ADMIN },
+    });
+    admins.forEach((admin) => ids.delete(admin.id));
+
+    return [...ids];
+  }
+
+  // Aturan penugasan: Kepala/Akuntan Dapur maks. 1 dapur, Tengkulak boleh banyak, Superadmin tidak punya dapur.
+  // Tidak flush.
+  private async assignKitchens(
+    user: User,
+    role: UserRole,
+    kitchenIds: string[],
+    currentKitchens: KitchenRef[],
+  ) {
+    const ids = [...new Set(kitchenIds)];
+
+    if (role === UserRole.ADMIN) {
+      if (ids.length > 0) {
+        throw new BadRequestException('Superadmin tidak ditugaskan ke dapur');
+      }
+      return;
+    }
+    if (
+      (role === UserRole.KEPALA_DAPUR || role === UserRole.AKUNTAN_DAPUR) &&
+      ids.length > 1
+    ) {
+      throw new BadRequestException(
+        'Kepala/Akuntan Dapur hanya bisa ditugaskan ke satu dapur',
+      );
+    }
+
+    const kitchens =
+      ids.length > 0
+        ? await this.em.find(
+            Kitchen,
+            { id: { $in: ids } },
+            { populate: ['akuntanDapur'] },
+          )
+        : [];
+    if (kitchens.length !== ids.length) {
+      throw new NotFoundException('Dapur tidak ditemukan');
+    }
+
+    if (role === UserRole.KEPALA_DAPUR) {
+      const currentId = currentKitchens[0]?.id ?? null;
+      const targetId = ids[0] ?? null;
+      if (currentId === targetId) {
+        return;
+      }
+      if (currentId) {
+        throw new BadRequestException(
+          'Kepala Dapur yang sudah punya dapur tidak dapat dipindah',
+        );
+      }
+      // Setiap dapur selalu punya Kepala Dapur (wajib saat dapur dibuat).
+      throw new ConflictException(
+        `Dapur ${kitchens[0].name} sudah memiliki Kepala Dapur`,
+      );
+    }
+
+    if (role === UserRole.AKUNTAN_DAPUR) {
+      const assigned = await this.em.find(
+        Kitchen,
+        { akuntanDapur: user.id },
+        { populate: ['akuntanDapur'] },
+      );
+      for (const kitchen of assigned) {
+        if (!ids.includes(kitchen.id)) {
+          kitchen.akuntanDapur.remove(user);
+        }
+      }
+      for (const kitchen of kitchens) {
+        if (!kitchen.akuntanDapur.contains(user)) {
+          kitchen.akuntanDapur.add(user);
+        }
+      }
+      return;
+    }
+
+    if (role === UserRole.TENGKULAK) {
+      const profile = await getOrCreateTengkulakProfile(this.em, user);
+      profile.kitchens.set(kitchens);
+    }
   }
 }

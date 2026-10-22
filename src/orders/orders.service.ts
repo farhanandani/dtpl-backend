@@ -1,0 +1,309 @@
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import {
+  EntityManager,
+  FilterQuery,
+  LockMode,
+  UniqueConstraintViolationException,
+} from '@mikro-orm/core';
+import { Order } from './entities/order.entity';
+import { CreateOrderDto, RejectOrderDto } from './dto/order.dto';
+import { Kitchen } from '@App/kitchen/entities/kitchen.entity';
+import { Product } from '@App/products/entities/product.entity';
+import { Tengkulak } from '@App/tengkulak/entities/tengkulak.entity';
+import { User } from '@App/users/entities/user.entity';
+import { OrderStatus } from '@App/enum/order-status.enum';
+import { UserRole } from '@App/enum/role.enum';
+import type { AuthenticatedUser } from '@App/common/decorators/current-user.decorator';
+import { PaginationDto } from '@App/common/dto/pagination.dto';
+import { requireCallerKitchen } from '@App/common/utils/kitchen-scope.util';
+import { getOrCreateTengkulakProfile } from '@App/common/utils/tengkulak-profile.util';
+
+const ORDER_POPULATE = ['kitchen', 'tengkulak', 'product', 'product.satuan'] as const;
+const ORDER_NUMBER_ATTEMPTS = 3;
+
+const STATUS_LABEL: Record<OrderStatus, string> = {
+  [OrderStatus.MENUNGGU]: 'Menunggu Konfirmasi',
+  [OrderStatus.DIPROSES]: 'Diproses',
+  [OrderStatus.DIKIRIM]: 'Dikirim',
+  [OrderStatus.SELESAI]: 'Selesai',
+  [OrderStatus.DITOLAK]: 'Ditolak',
+};
+
+// Tanggal hari ini di WIB, format YYYY-MM-DD.
+function todayInJakarta(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(
+    new Date(),
+  );
+}
+
+@Injectable()
+export class OrdersService {
+  constructor(private readonly em: EntityManager) {}
+
+  // Dapur melihat pesanan dapurnya, tengkulak melihat pesanan masuk untuknya. Terbaru dulu.
+  async findAll(caller: AuthenticatedUser, { page, limit }: PaginationDto) {
+    let where: FilterQuery<Order>;
+    if (
+      caller.roles.includes(UserRole.AKUNTAN_DAPUR) ||
+      caller.roles.includes(UserRole.KEPALA_DAPUR)
+    ) {
+      const kitchen = await requireCallerKitchen(this.em, caller.userId);
+      where = { kitchen: kitchen.id };
+    } else {
+      const user = await this.em.findOneOrFail(User, { id: caller.userId });
+      const tengkulak = await getOrCreateTengkulakProfile(this.em, user);
+      await this.em.flush();
+      where = { tengkulak: tengkulak.id };
+    }
+
+    const [orders, total] = await this.em.findAndCount(Order, where, {
+      populate: ORDER_POPULATE,
+      orderBy: { createdAt: 'desc' },
+      limit,
+      offset: (page - 1) * limit,
+    });
+    return {
+      items: orders.map((o) => this.serialize(o)),
+      meta: {
+        total,
+        page,
+        limit,
+        totalPages: total === 0 ? 0 : Math.ceil(total / limit),
+      },
+    };
+  }
+
+  async create(caller: AuthenticatedUser, dto: CreateOrderDto) {
+    const kitchen = await requireCallerKitchen(this.em, caller.userId);
+
+    if (dto.deliveryDate < todayInJakarta()) {
+      throw new BadRequestException('Tanggal kirim tidak boleh sebelum hari ini');
+    }
+
+    // Nomor pesanan bisa bentrok kalau dua pesanan dibuat bersamaan, jadi dicoba ulang.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const orderId = await this.em.transactional((em) =>
+          this.createInTransaction(em, caller, kitchen.id, dto),
+        );
+        return this.serialize(await this.findOrderOrFail(orderId));
+      } catch (error) {
+        if (
+          error instanceof UniqueConstraintViolationException &&
+          attempt < ORDER_NUMBER_ATTEMPTS
+        ) {
+          continue;
+        }
+        throw error;
+      }
+    }
+  }
+
+  accept(caller: AuthenticatedUser, orderId: string) {
+    return this.transition(caller, orderId, {
+      by: 'tengkulak',
+      from: OrderStatus.MENUNGGU,
+      to: OrderStatus.DIPROSES,
+    });
+  }
+
+  reject(caller: AuthenticatedUser, orderId: string, dto: RejectOrderDto) {
+    return this.transition(caller, orderId, {
+      by: 'tengkulak',
+      from: OrderStatus.MENUNGGU,
+      to: OrderStatus.DITOLAK,
+      apply: async (order, em) => {
+        order.rejectionReason = dto.reason;
+        // Stok yang dipotong saat pesanan dibuat dikembalikan.
+        const product = await em.findOneOrFail(
+          Product,
+          { id: order.product.id },
+          { lockMode: LockMode.PESSIMISTIC_WRITE },
+        );
+        product.stock += order.quantity;
+      },
+    });
+  }
+
+  ship(caller: AuthenticatedUser, orderId: string) {
+    return this.transition(caller, orderId, {
+      by: 'tengkulak',
+      from: OrderStatus.DIPROSES,
+      to: OrderStatus.DIKIRIM,
+    });
+  }
+
+  complete(caller: AuthenticatedUser, orderId: string) {
+    return this.transition(caller, orderId, {
+      by: 'dapur',
+      from: OrderStatus.DIKIRIM,
+      to: OrderStatus.SELESAI,
+    });
+  }
+
+  private async createInTransaction(
+    em: EntityManager,
+    caller: AuthenticatedUser,
+    kitchenId: string,
+    dto: CreateOrderDto,
+  ): Promise<string> {
+    // Baris produk dikunci supaya stok tidak minus kalau ada pesanan bersamaan.
+    const product = await em.findOne(
+      Product,
+      { id: dto.productId },
+      { lockMode: LockMode.PESSIMISTIC_WRITE },
+    );
+    if (!product) {
+      throw new NotFoundException('Produk tidak ditemukan');
+    }
+    if (!product.isVisible) {
+      throw new BadRequestException('Produk sedang tidak tersedia di katalog');
+    }
+    if (dto.quantity > product.stock) {
+      throw new BadRequestException(
+        `Stok tidak mencukupi. Sisa stok: ${product.stock}`,
+      );
+    }
+
+    product.stock -= dto.quantity;
+
+    const order = em.create(Order, {
+      orderNumber: await this.nextOrderNumber(em),
+      status: OrderStatus.MENUNGGU,
+      kitchen: em.getReference(Kitchen, kitchenId),
+      tengkulak: product.tengkulak,
+      product,
+      quantity: dto.quantity,
+      unitPrice: product.price,
+      totalPrice: product.price * dto.quantity,
+      deliveryDate: dto.deliveryDate,
+      note: dto.note ?? null,
+      createdBy: em.getReference(User, caller.userId),
+    });
+    em.persist(order);
+    await em.flush();
+
+    return order.id;
+  }
+
+  // Format PO-YYMM-NNN, urut per bulan.
+  private async nextOrderNumber(em: EntityManager): Promise<string> {
+    const [year, month] = todayInJakarta().split('-');
+    const prefix = `PO-${year.slice(2)}${month}-`;
+
+    const last = await em.findOne(
+      Order,
+      { orderNumber: { $like: `${prefix}%` } },
+      { orderBy: { orderNumber: 'desc' } },
+    );
+    const next = last ? parseInt(last.orderNumber.slice(prefix.length), 10) + 1 : 1;
+    return `${prefix}${String(next).padStart(3, '0')}`;
+  }
+
+  private async transition(
+    caller: AuthenticatedUser,
+    orderId: string,
+    options: {
+      by: 'tengkulak' | 'dapur';
+      from: OrderStatus;
+      to: OrderStatus;
+      apply?: (order: Order, em: EntityManager) => Promise<void>;
+    },
+  ) {
+    await this.em.transactional(async (em) => {
+      // Dikunci supaya dua aksi bersamaan (mis. tolak dua kali) tidak sama-sama lolos cek status.
+      const order = await em.findOne(
+        Order,
+        { id: orderId },
+        { lockMode: LockMode.PESSIMISTIC_WRITE },
+      );
+      if (!order) {
+        throw new NotFoundException('Pesanan tidak ditemukan');
+      }
+
+      await this.assertActor(em, caller, order, options.by);
+
+      if (order.status !== options.from) {
+        throw new BadRequestException(
+          `Aksi ini tidak bisa dilakukan untuk pesanan berstatus ${STATUS_LABEL[order.status]}`,
+        );
+      }
+
+      order.status = options.to;
+      await options.apply?.(order, em);
+    });
+
+    return this.serialize(await this.findOrderOrFail(orderId));
+  }
+
+  private async assertActor(
+    em: EntityManager,
+    caller: AuthenticatedUser,
+    order: Order,
+    by: 'tengkulak' | 'dapur',
+  ) {
+    if (by === 'tengkulak') {
+      const tengkulak = await em.findOneOrFail(Tengkulak, {
+        id: order.tengkulak.id,
+      });
+      if (tengkulak.user?.id !== caller.userId) {
+        throw new ForbiddenException('Pesanan ini bukan untuk Anda');
+      }
+      return;
+    }
+
+    const kitchen = await requireCallerKitchen(em, caller.userId);
+    if (order.kitchen.id !== kitchen.id) {
+      throw new ForbiddenException('Pesanan ini bukan milik dapur Anda');
+    }
+  }
+
+  private async findOrderOrFail(orderId: string) {
+    const order = await this.em.findOne(
+      Order,
+      { id: orderId },
+      { populate: ORDER_POPULATE, refresh: true },
+    );
+    if (!order) {
+      throw new NotFoundException('Pesanan tidak ditemukan');
+    }
+    return order;
+  }
+
+  // Butuh kitchen, tengkulak, product, product.satuan sudah di-populate.
+  private serialize(order: Order) {
+    const kitchen = order.kitchen.getEntity();
+    const tengkulak = order.tengkulak.getEntity();
+    const product = order.product.getEntity();
+    const deliveryDate = order.deliveryDate as unknown;
+
+    return {
+      id: order.id,
+      orderNumber: order.orderNumber,
+      status: order.status,
+      kitchenId: kitchen.id,
+      kitchenName: kitchen.name,
+      tengkulakId: tengkulak.id,
+      tengkulakName: tengkulak.name,
+      productId: product.id,
+      productName: product.name,
+      satuanSymbol: product.satuan.getEntity().symbol,
+      quantity: order.quantity,
+      unitPrice: order.unitPrice,
+      totalPrice: order.totalPrice,
+      deliveryDate:
+        deliveryDate instanceof Date
+          ? deliveryDate.toISOString().slice(0, 10)
+          : String(deliveryDate),
+      note: order.note,
+      rejectionReason: order.rejectionReason,
+      createdAt: order.createdAt,
+      updatedAt: order.updatedAt,
+    };
+  }
+}

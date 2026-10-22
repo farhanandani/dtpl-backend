@@ -1,0 +1,269 @@
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
+import { EntityManager, FilterQuery, LockMode } from '@mikro-orm/core';
+import { Product } from './entities/product.entity';
+import {
+  AddStockDto,
+  CatalogQueryDto,
+  CreateProductDto,
+  MAX_PRODUCT_PHOTOS,
+} from './dto/product.dto';
+import { Files } from '@App/files/entities/file.entity';
+import { MasterKategori } from '@App/master-kategori/entities/master-kategori.entity';
+import { MasterSatuan } from '@App/master-satuan/entities/master-satuan.entity';
+import { User } from '@App/users/entities/user.entity';
+import { SatuanType } from '@App/enum/satuan-type.enum';
+import type { AuthenticatedUser } from '@App/common/decorators/current-user.decorator';
+import { PaginationDto } from '@App/common/dto/pagination.dto';
+import { requireCallerKitchen } from '@App/common/utils/kitchen-scope.util';
+import { getOrCreateTengkulakProfile } from '@App/common/utils/tengkulak-profile.util';
+import { StorageService } from '@App/storage/storage.service';
+
+const PHOTO_MIME_TYPES = ['image/jpeg', 'image/png'];
+const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
+const PHOTO_URL_EXPIRES_IN = 3600;
+const PRODUCT_POPULATE = ['kategori', 'satuan', 'tengkulak', 'photos'] as const;
+
+@Injectable()
+export class ProductsService {
+  private readonly logger = new Logger(ProductsService.name);
+
+  constructor(
+    private readonly em: EntityManager,
+    private readonly storageService: StorageService,
+  ) {}
+
+  async findMine(caller: AuthenticatedUser, { page, limit }: PaginationDto) {
+    const tengkulak = await this.getCallerTengkulak(caller);
+    await this.em.flush();
+
+    const [items, total] = await this.em.findAndCount(
+      Product,
+      { tengkulak: tengkulak.id },
+      {
+        populate: PRODUCT_POPULATE,
+        orderBy: { createdAt: 'desc' },
+        limit,
+        offset: (page - 1) * limit,
+      },
+    );
+    return this.toPage(items, total, page, limit);
+  }
+
+  // Produk isVisible = true dari semua tengkulak.
+  async findCatalog(caller: AuthenticatedUser, dto: CatalogQueryDto) {
+    const where: FilterQuery<Product> = { isVisible: true };
+
+    if (dto.masterKategoriId) {
+      where.kategori = dto.masterKategoriId;
+    }
+    if (dto.search) {
+      const pattern = `%${dto.search}%`;
+      where.$or = [
+        { name: { $like: pattern } },
+        { description: { $like: pattern } },
+        { kategori: { name: { $like: pattern } } },
+      ];
+    }
+    if (dto.onlyMyKitchen) {
+      const kitchen = await requireCallerKitchen(this.em, caller.userId);
+      where.tengkulak = { kitchens: kitchen.id };
+    }
+
+    const [items, total] = await this.em.findAndCount(Product, where, {
+      populate: PRODUCT_POPULATE,
+      populateWhere: 'all',
+      orderBy: { createdAt: 'desc' },
+      limit: dto.limit,
+      offset: (dto.page - 1) * dto.limit,
+    });
+    return this.toPage(items, total, dto.page, dto.limit);
+  }
+
+  async create(caller: AuthenticatedUser, dto: CreateProductDto) {
+    const tengkulak = await this.getCallerTengkulak(caller);
+
+    const [kategori, satuan] = await Promise.all([
+      this.em.findOne(MasterKategori, { id: dto.masterKategoriId }),
+      this.em.findOne(MasterSatuan, { id: dto.masterSatuanId }),
+    ]);
+    if (!kategori) {
+      throw new NotFoundException('Kategori tidak ditemukan');
+    }
+    if (!satuan) {
+      throw new NotFoundException('Satuan tidak ditemukan');
+    }
+
+    let gramPerUnit: number | null = null;
+    if (satuan.type === SatuanType.TURUNAN) {
+      if (!dto.gramPerUnit) {
+        throw new BadRequestException(
+          'Konversi gram per satuan wajib diisi untuk satuan turunan',
+        );
+      }
+      gramPerUnit = dto.gramPerUnit;
+    }
+
+    const photos = await this.findPhotos(caller, dto.photoFileIds);
+
+    const product = this.em.create(Product, {
+      name: dto.name,
+      description: dto.description ?? null,
+      kategori,
+      satuan,
+      gramPerUnit,
+      price: dto.price,
+      stock: dto.stock,
+      isVisible: dto.isVisible,
+      tengkulak,
+    });
+    product.photos.set(photos);
+    await this.em.persist(product).flush();
+
+    await this.em.populate(product, PRODUCT_POPULATE);
+    return this.serialize(product);
+  }
+
+  async setVisibility(
+    caller: AuthenticatedUser,
+    productId: string,
+    isVisible: boolean,
+  ) {
+    const product = await this.findOwnedProduct(caller, productId);
+    product.isVisible = isVisible;
+    await this.em.flush();
+    return this.serialize(product);
+  }
+
+  async addStock(caller: AuthenticatedUser, productId: string, dto: AddStockDto) {
+    await this.findOwnedProduct(caller, productId);
+
+    // Dikunci supaya tidak bentrok dengan pengurangan stok dari pesanan yang dibuat bersamaan.
+    await this.em.transactional(async (em) => {
+      const locked = await em.findOneOrFail(
+        Product,
+        { id: productId },
+        { lockMode: LockMode.PESSIMISTIC_WRITE },
+      );
+      locked.stock += dto.quantity;
+    });
+
+    const product = await this.em.findOneOrFail(
+      Product,
+      { id: productId },
+      { populate: PRODUCT_POPULATE, refresh: true },
+    );
+    return this.serialize(product);
+  }
+
+  private async getCallerTengkulak(caller: AuthenticatedUser) {
+    const user = await this.em.findOneOrFail(User, { id: caller.userId });
+    return getOrCreateTengkulakProfile(this.em, user);
+  }
+
+  private async findOwnedProduct(caller: AuthenticatedUser, productId: string) {
+    const product = await this.em.findOne(
+      Product,
+      { id: productId },
+      { populate: PRODUCT_POPULATE },
+    );
+    if (!product) {
+      throw new NotFoundException('Produk tidak ditemukan');
+    }
+    if (product.tengkulak.getEntity().user?.id !== caller.userId) {
+      throw new ForbiddenException('Produk ini bukan milik Anda');
+    }
+    return product;
+  }
+
+  private async findPhotos(caller: AuthenticatedUser, fileIds: string[]) {
+    const ids = [...new Set(fileIds)];
+    if (ids.length > MAX_PRODUCT_PHOTOS) {
+      throw new BadRequestException('Maksimal 3 foto');
+    }
+    if (ids.length === 0) {
+      return [];
+    }
+
+    const files = await this.em.find(Files, { id: { $in: ids } });
+    if (files.length !== ids.length) {
+      throw new NotFoundException('Foto tidak ditemukan, coba upload ulang');
+    }
+    for (const file of files) {
+      if (file.uploadedBy?.id !== caller.userId) {
+        throw new ForbiddenException('Foto ini bukan hasil upload Anda');
+      }
+      if (
+        !PHOTO_MIME_TYPES.includes(file.mimeType) ||
+        Number(file.size) > MAX_PHOTO_BYTES
+      ) {
+        throw new BadRequestException('Foto harus JPG/PNG dan maksimal 2 MB');
+      }
+    }
+    return files;
+  }
+
+  private async toPage(items: Product[], total: number, page: number, limit: number) {
+    return {
+      items: await Promise.all(items.map((p) => this.serialize(p))),
+      meta: {
+        total,
+        page,
+        limit,
+        totalPages: total === 0 ? 0 : Math.ceil(total / limit),
+      },
+    };
+  }
+
+  // Butuh kategori, satuan, tengkulak, photos sudah di-populate.
+  private async serialize(product: Product) {
+    const kategori = product.kategori.getEntity();
+    const satuan = product.satuan.getEntity();
+    const tengkulak = product.tengkulak.getEntity();
+
+    return {
+      id: product.id,
+      name: product.name,
+      description: product.description,
+      masterKategoriId: kategori.id,
+      masterKategoriName: kategori.name,
+      masterKategoriIcon: kategori.icon,
+      masterSatuanId: satuan.id,
+      masterSatuanName: satuan.name,
+      masterSatuanSymbol: satuan.symbol,
+      masterSatuanType: satuan.type,
+      gramPerUnit: product.gramPerUnit,
+      price: product.price,
+      stock: product.stock,
+      isVisible: product.isVisible,
+      photos: await this.photoUrls(product.photos.getItems()),
+      tengkulakId: tengkulak.id,
+      tengkulakName: tengkulak.name,
+      tengkulakAddress: tengkulak.address ?? '',
+      createdAt: product.createdAt,
+      updatedAt: product.updatedAt,
+    };
+  }
+
+  private async photoUrls(files: Files[]) {
+    const photos: { id: string; url: string }[] = [];
+    for (const file of files) {
+      try {
+        const url = await this.storageService.getSignedUrl(file.objectKey, {
+          disposition: 'inline',
+          expiresIn: PHOTO_URL_EXPIRES_IN,
+        });
+        photos.push({ id: file.id, url });
+      } catch (error) {
+        // Storage belum dikonfigurasi: produk tetap tampil, fotonya saja yang dilewati.
+        this.logger.warn(`Gagal membuat URL foto ${file.id}: ${error}`);
+      }
+    }
+    return photos;
+  }
+}

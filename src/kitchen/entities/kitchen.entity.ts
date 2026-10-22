@@ -1,6 +1,6 @@
+import { defineEntity, InferEntity } from '@mikro-orm/core';
 import { BaseEntity } from '@App/common/base.entity';
 import { User } from '@App/users/entities/user.entity';
-import { defineEntity, InferEntity } from '@mikro-orm/core';
 
 export const Kitchen = defineEntity({
   name: 'Kitchen',
@@ -9,7 +9,10 @@ export const Kitchen = defineEntity({
   properties: (p) => ({
     name: p.string(),
     address: p.string(),
-    kepalaDapur: () => p.oneToOne(User).unique().owner(),
+    // 1 dapur = 1 Kepala Dapur, wajib ada sejak dapur dibuat.
+    kepalaDapur: () => p.oneToOne(User).owner().ref(),
+    akuntanDapur: () =>
+      p.manyToMany(User).owner().pivotTable('kitchen_akuntan'),
   }),
 });
 

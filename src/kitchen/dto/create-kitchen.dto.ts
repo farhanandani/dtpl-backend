@@ -1,20 +1,45 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { IsNotEmpty, IsString, IsUUID } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Type } from 'class-transformer';
+import {
+  IsEmail,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  IsUUID,
+  ValidateNested,
+} from 'class-validator';
 
-export class CreateKitchenDto {
-  @ApiProperty({ example: 'Dapur MBG Kecamatan Coblong' })
+export class NewKepalaDapurDto {
+  @ApiProperty({ example: 'Budi' })
   @IsString()
   @IsNotEmpty()
   name!: string;
 
-  @ApiProperty({ example: 'Jl. Merdeka No. 1, Bandung' })
+  @ApiProperty({ example: 'budi@example.com' })
+  @IsEmail({}, { message: 'Format email tidak valid' })
+  email!: string;
+}
+
+// Isi salah satu: kepalaDapurId (akun yang sudah ada) atau kepalaDapurBaru (akun baru + email aktivasi).
+export class CreateKitchenDto {
+  @ApiProperty({ example: 'Dapur Yellow' })
+  @IsString()
+  @IsNotEmpty()
+  name!: string;
+
+  @ApiProperty({ example: 'Jl. Margonda Raya No. 1, Depok' })
   @IsString()
   @IsNotEmpty()
   address!: string;
 
-  @ApiProperty({
-    description: 'User ID kepala dapur (harus sudah punya role kepala_dapur)',
-  })
+  @ApiPropertyOptional()
+  @IsOptional()
   @IsUUID()
-  kepalaDapurId!: string;
+  kepalaDapurId?: string;
+
+  @ApiPropertyOptional({ type: NewKepalaDapurDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => NewKepalaDapurDto)
+  kepalaDapurBaru?: NewKepalaDapurDto;
 }

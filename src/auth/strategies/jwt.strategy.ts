@@ -3,12 +3,13 @@ import { PassportStrategy } from '@nestjs/passport';
 import { ConfigService } from '@nestjs/config';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { UsersService } from '@App/users/users.service';
-import { UserRole } from '@App/enum/role.enum';
+import { UserStatus } from '@App/enum/user-status.enum';
+import { roleNamesOf } from '@App/users/user.serializer';
+import type { AuthenticatedUser } from '@App/common/decorators/current-user.decorator';
 
 export interface JwtPayload {
   sub: string; // user id (uuid)
-  roles: UserRole[];
-  tokenVersion: number;
+  tokenVersion: number; // user.tokenVersion saat token diterbitkan
 }
 
 @Injectable()
@@ -24,17 +25,19 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     });
   }
 
-  async validate(payload: JwtPayload) {
+  async validate(payload: JwtPayload): Promise<AuthenticatedUser> {
+    // Role diambil dari DB (bukan dari token) supaya perubahan role/hapus akun langsung berlaku,
+    // dan tokenVersion dicek untuk single-login.
     const user = await this.usersService.findById(payload.sub);
-
-    // tokenVersion dinaikkan saat logout — accessToken lama yang masih
-    // "valid" secara signature/expiry jadi langsung ditolak di sini.
-    if (!user || user.tokenVersion !== payload.tokenVersion) {
-      throw new UnauthorizedException('Token tidak valid, silakan login ulang');
+    if (
+      !user ||
+      user.tokenVersion !== payload.tokenVersion ||
+      user.status !== UserStatus.AKTIF
+    ) {
+      throw new UnauthorizedException('Sesi tidak valid, silakan login kembali');
     }
 
     // Return value ini yang jadi `request.user`.
-    // Sengaja cuma userId — detail user selalu di-fetch ulang dari DB (lihat AuthService.getProfile).
-    return { userId: payload.sub, roles: payload.roles };
+    return { userId: user.id, roles: roleNamesOf(user) };
   }
 }

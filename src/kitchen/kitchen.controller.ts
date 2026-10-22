@@ -4,12 +4,13 @@ import {
   Delete,
   Get,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Query,
   UseGuards,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { KitchenService } from './kitchen.service';
 import { CreateKitchenDto } from './dto/create-kitchen.dto';
 import { UpdateKitchenDto } from './dto/update-kitchen.dto';
@@ -19,57 +20,46 @@ import { Roles } from '@App/common/decorators/roles.decorator';
 import { PaginationDto } from '@App/common/dto/pagination.dto';
 import { UserRole } from '@App/enum/role.enum';
 
-@ApiTags('kitchen')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(UserRole.ADMIN)
 @Controller('kitchen')
 export class KitchenController {
   constructor(private readonly kitchenService: KitchenService) {}
 
-  @Post()
-  @UseGuards(RolesGuard)
-  @Roles(UserRole.ADMIN)
-  @ApiOperation({ summary: 'Buat dapur baru + tugaskan kepala dapur' })
-  create(@Body() dto: CreateKitchenDto) {
-    return this.kitchenService.create(dto);
-  }
-
   @Get()
   @ApiOperation({ summary: 'List dapur (paginated)' })
-  findAll(@Query() paginationDto: PaginationDto) {
-    return this.kitchenService.findAll(paginationDto);
+  findAll(@Query() dto: PaginationDto) {
+    return this.kitchenService.findAll(dto);
   }
 
   @Get('available-kepala-dapur')
-  @UseGuards(RolesGuard)
-  @Roles(UserRole.ADMIN)
-  @ApiOperation({
-    summary:
-      'List user role kepala_dapur yang belum ditugaskan ke dapur mana pun',
-  })
+  @ApiOperation({ summary: 'Kepala Dapur yang belum ditugaskan ke dapur' })
   findAvailableKepalaDapur() {
     return this.kitchenService.findAvailableKepalaDapur();
   }
 
-  @Get(':id')
-  @ApiOperation({ summary: 'Detail satu dapur' })
-  findOne(@Param('id') id: string) {
-    return this.kitchenService.findOne(id);
+  @Post()
+  @ApiOperation({
+    summary:
+      'Buat dapur. Isi kepalaDapurId (akun lama) atau kepalaDapurBaru (akun baru + email aktivasi).',
+  })
+  create(@Body() dto: CreateKitchenDto) {
+    return this.kitchenService.create(dto);
   }
 
-  @Patch(':id')
-  @UseGuards(RolesGuard)
-  @Roles(UserRole.ADMIN)
-  @ApiOperation({ summary: 'Update data dapur / ganti kepala dapur' })
-  update(@Param('id') id: string, @Body() dto: UpdateKitchenDto) {
-    return this.kitchenService.update(id, dto);
+  @Patch(':kitchenId')
+  @ApiOperation({ summary: 'Ubah nama/alamat dapur' })
+  update(
+    @Param('kitchenId', ParseUUIDPipe) kitchenId: string,
+    @Body() dto: UpdateKitchenDto,
+  ) {
+    return this.kitchenService.update(kitchenId, dto);
   }
 
-  @Delete(':id')
-  @UseGuards(RolesGuard)
-  @Roles(UserRole.ADMIN)
-  @ApiOperation({ summary: 'Hapus dapur' })
-  remove(@Param('id') id: string) {
-    return this.kitchenService.remove(id);
+  @Delete(':kitchenId')
+  @ApiOperation({ summary: 'Hapus dapur (ditolak kalau masih punya pengguna)' })
+  remove(@Param('kitchenId', ParseUUIDPipe) kitchenId: string) {
+    return this.kitchenService.remove(kitchenId);
   }
 }

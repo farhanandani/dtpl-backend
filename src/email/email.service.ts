@@ -1,9 +1,11 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as nodemailer from 'nodemailer';
+import { activationEmailTemplate } from './templates/activation.template';
 
 @Injectable()
 export class EmailService {
+  private readonly logger = new Logger(EmailService.name);
   private readonly transporter: nodemailer.Transporter;
   private readonly from: string;
 
@@ -34,5 +36,21 @@ export class EmailService {
       text,
       html,
     });
+  }
+
+  // Akun sudah tersimpan saat email ini dikirim, jadi kegagalan kirim cukup di-log:
+  // link bisa dikirim ulang lewat POST /users/:id/resend-activation.
+  async sendActivation(to: string, name: string, token: string): Promise<void> {
+    const activationUrl = `${this.configService.get<string>('frontendUrl')}/activate?token=${token}`;
+    try {
+      await this.sendMail(
+        to,
+        'Aktivasi Akun PanenHub',
+        `Halo ${name}, buka link berikut untuk membuat password dan mengaktifkan akun (berlaku 7 hari): ${activationUrl}`,
+        activationEmailTemplate(name, activationUrl),
+      );
+    } catch (error) {
+      this.logger.error(`Gagal mengirim email aktivasi ke ${to}: ${error}`);
+    }
   }
 }
