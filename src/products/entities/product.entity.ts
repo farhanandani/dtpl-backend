@@ -20,7 +20,9 @@ export const Product = defineEntity({
     stock: p.integer().default(0),
     isVisible: p.boolean().default(true),
     tengkulak: () => p.manyToOne(Tengkulak).ref(),
-    photos: () => p.manyToMany(Files).owner().pivotTable('product_photos'),
+    // fixedOrder: urutan foto disimpan, foto pertama jadi gambar utama.
+    photos: () =>
+      p.manyToMany(Files).owner().pivotTable('product_photos').fixedOrder(),
   }),
 });
 

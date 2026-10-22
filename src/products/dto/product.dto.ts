@@ -1,4 +1,9 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  ApiProperty,
+  ApiPropertyOptional,
+  OmitType,
+  PartialType,
+} from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -68,6 +73,12 @@ export class CreateProductDto {
   @IsUUID('all', { each: true })
   photoFileIds!: string[];
 }
+
+// Stok tidak diubah lewat sini, pakai POST /products/:id/stock.
+// photoFileIds (kalau dikirim) menggantikan seluruh foto, urutannya dipakai apa adanya.
+export class UpdateProductDto extends PartialType(
+  OmitType(CreateProductDto, ['stock'] as const),
+) {}
 
 export class SetVisibilityDto {
   @ApiProperty({ example: true })

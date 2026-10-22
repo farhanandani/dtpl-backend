@@ -5,13 +5,14 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { EntityManager, FilterQuery, LockMode } from '@mikro-orm/core';
+import { EntityManager, FilterQuery, LockMode, ref } from '@mikro-orm/core';
 import { Product } from './entities/product.entity';
 import {
   AddStockDto,
   CatalogQueryDto,
   CreateProductDto,
   MAX_PRODUCT_PHOTOS,
+  UpdateProductDto,
 } from './dto/product.dto';
 import { Files } from '@App/files/entities/file.entity';
 import { MasterKategori } from '@App/master-kategori/entities/master-kategori.entity';
@@ -99,16 +100,7 @@ export class ProductsService {
       throw new NotFoundException('Satuan tidak ditemukan');
     }
 
-    let gramPerUnit: number | null = null;
-    if (satuan.type === SatuanType.TURUNAN) {
-      if (!dto.gramPerUnit) {
-        throw new BadRequestException(
-          'Konversi gram per satuan wajib diisi untuk satuan turunan',
-        );
-      }
-      gramPerUnit = dto.gramPerUnit;
-    }
-
+    const gramPerUnit = this.resolveGramPerUnit(satuan, dto.gramPerUnit);
     const photos = await this.findPhotos(caller, dto.photoFileIds);
 
     const product = this.em.create(Product, {
@@ -126,6 +118,67 @@ export class ProductsService {
     await this.em.persist(product).flush();
 
     await this.em.populate(product, PRODUCT_POPULATE);
+    return this.serialize(product);
+  }
+
+  async findOne(caller: AuthenticatedUser, productId: string) {
+    const product = await this.findOwnedProduct(caller, productId);
+    return this.serialize(product);
+  }
+
+  async update(
+    caller: AuthenticatedUser,
+    productId: string,
+    dto: UpdateProductDto,
+  ) {
+    const product = await this.findOwnedProduct(caller, productId);
+
+    if (dto.masterKategoriId !== undefined) {
+      const kategori = await this.em.findOne(MasterKategori, {
+        id: dto.masterKategoriId,
+      });
+      if (!kategori) {
+        throw new NotFoundException('Kategori tidak ditemukan');
+      }
+      product.kategori = ref(kategori);
+    }
+
+    let satuan = product.satuan.getEntity();
+    if (dto.masterSatuanId !== undefined && dto.masterSatuanId !== satuan.id) {
+      const newSatuan = await this.em.findOne(MasterSatuan, {
+        id: dto.masterSatuanId,
+      });
+      if (!newSatuan) {
+        throw new NotFoundException('Satuan tidak ditemukan');
+      }
+      satuan = newSatuan;
+      product.satuan = ref(newSatuan);
+      // Ganti satuan: konversi gram lama tidak berlaku lagi, harus diisi ulang.
+      product.gramPerUnit = null;
+    }
+    product.gramPerUnit = this.resolveGramPerUnit(
+      satuan,
+      dto.gramPerUnit ?? product.gramPerUnit,
+    );
+
+    if (dto.name !== undefined) {
+      product.name = dto.name;
+    }
+    if (dto.description !== undefined) {
+      product.description = dto.description || null;
+    }
+    if (dto.price !== undefined) {
+      product.price = dto.price;
+    }
+    if (dto.isVisible !== undefined) {
+      product.isVisible = dto.isVisible;
+    }
+    if (dto.photoFileIds !== undefined) {
+      product.photos.set(await this.findPhotos(caller, dto.photoFileIds));
+    }
+
+    await this.em.flush();
+    await this.em.populate(product, PRODUCT_POPULATE, { refresh: true });
     return this.serialize(product);
   }
 
@@ -190,10 +243,12 @@ export class ProductsService {
       return [];
     }
 
-    const files = await this.em.find(Files, { id: { $in: ids } });
-    if (files.length !== ids.length) {
+    const found = await this.em.find(Files, { id: { $in: ids } });
+    if (found.length !== ids.length) {
       throw new NotFoundException('Foto tidak ditemukan, coba upload ulang');
     }
+    // Ikuti urutan dari request, foto pertama jadi gambar utama.
+    const files = ids.map((id) => found.find((file) => file.id === id)!);
     for (const file of files) {
       if (file.uploadedBy?.id !== caller.userId) {
         throw new ForbiddenException('Foto ini bukan hasil upload Anda');
@@ -206,6 +261,22 @@ export class ProductsService {
       }
     }
     return files;
+  }
+
+  // Satuan baku tidak butuh konversi; satuan turunan wajib punya gram per satuan.
+  private resolveGramPerUnit(
+    satuan: MasterSatuan,
+    gramPerUnit: number | null | undefined,
+  ): number | null {
+    if (satuan.type !== SatuanType.TURUNAN) {
+      return null;
+    }
+    if (!gramPerUnit) {
+      throw new BadRequestException(
+        'Konversi gram per satuan wajib diisi untuk satuan turunan',
+      );
+    }
+    return gramPerUnit;
   }
 
   private async toPage(items: Product[], total: number, page: number, limit: number) {

@@ -18,6 +18,7 @@ import {
   CatalogQueryDto,
   CreateProductDto,
   SetVisibilityDto,
+  UpdateProductDto,
 } from './dto/product.dto';
 import { JwtAuthGuard } from '@App/auth/guards/jwt-auth.guard';
 import { RolesGuard } from '@App/common/guards/roles.guard';
@@ -41,6 +42,28 @@ export class ProductsController {
     @Query() dto: PaginationDto,
   ) {
     return this.productsService.findMine(caller, dto);
+  }
+
+  @Get(':productId')
+  @ApiOperation({ summary: 'Detail produk milik tengkulak yang login' })
+  findOne(
+    @CurrentUser() caller: AuthenticatedUser,
+    @Param('productId', ParseUUIDPipe) productId: string,
+  ) {
+    return this.productsService.findOne(caller, productId);
+  }
+
+  @Patch(':productId')
+  @ApiOperation({
+    summary: 'Ubah produk (stok lewat POST /:productId/stock)',
+    description: 'photoFileIds menggantikan semua foto, urutan = urutan tampil',
+  })
+  update(
+    @CurrentUser() caller: AuthenticatedUser,
+    @Param('productId', ParseUUIDPipe) productId: string,
+    @Body() dto: UpdateProductDto,
+  ) {
+    return this.productsService.update(caller, productId, dto);
   }
 
   @Post()
