@@ -9,7 +9,10 @@ export const Kitchen = defineEntity({
   properties: (p) => ({
     name: p.string(),
     address: p.string(),
-    kepalaDapur: () => p.oneToOne(User).unique().owner(),
+    // Nullable: kosong lagi kalau akun kepala dapurnya dihapus (lihat migration FK on delete set null).
+    kepalaDapur: () => p.oneToOne(User).unique().owner().nullable(),
+    // Akuntan Dapur (maks. 1) dan Tengkulak (boleh banyak) yang ditugaskan ke dapur ini.
+    staff: () => p.manyToMany(User).mappedBy('kitchens'),
   }),
 });
 

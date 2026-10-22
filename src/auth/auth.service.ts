@@ -14,7 +14,8 @@ import { LoginDto } from './dto/login.dto';
 import { RefreshTokenDto } from './dto/refresh-token.dto';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
-import { User } from '@App/users/entities/user.entity';
+import { ActivateAccountDto } from './dto/activate-account.dto';
+import { UserStatus } from '@App/enum/user-status.enum';
 import { hashToken } from '@App/common/utils/hash-token.util';
 import { UserRole } from '@App/enum/role.enum';
 
@@ -44,7 +45,8 @@ export class AuthService {
 
   async login(dto: LoginDto): Promise<AuthTokens> {
     const user = await this.usersService.findByEmail(dto.email);
-    if (!user) {
+    if (!user || !user.password) {
+      // !user.password = akun belum diaktivasi (belum pernah set password).
       throw new UnauthorizedException('Email atau password salah');
     }
 
@@ -86,13 +88,8 @@ export class AuthService {
     await this.usersService.revokeTokens(userId);
   }
 
-  async getProfile(userId: string): Promise<User> {
-    const user = await this.usersService.findById(userId);
-    if (!user) {
-      throw new UnauthorizedException('User tidak ditemukan');
-    }
-
-    return user;
+  async getProfile(userId: string) {
+    return this.usersService.findOne(userId);
   }
 
   async forgotPassword(dto: ForgotPasswordDto): Promise<void> {
@@ -152,6 +149,23 @@ export class AuthService {
     }
 
     await this.usersService.resetPassword(user.id, dto.newPassword);
+  }
+
+  async activate(dto: ActivateAccountDto): Promise<void> {
+    const user = await this.usersService.findByActivationTokenHash(
+      hashToken(dto.token),
+    );
+
+    const isExpired =
+      !user?.activationExpiresAt || user.activationExpiresAt < new Date();
+
+    if (!user || user.status !== UserStatus.MENUNGGU_AKTIVASI || isExpired) {
+      throw new BadRequestException(
+        'Token aktivasi tidak valid atau sudah kedaluwarsa',
+      );
+    }
+
+    await this.usersService.activateAccount(user.id, dto.password);
   }
 
   private async issueTokens(

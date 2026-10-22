@@ -68,4 +68,15 @@ export class UsersController {
   remove(@Param('userId') userId: string) {
     return this.usersService.remove(userId);
   }
+
+  @Post(':userId/resend-activation')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN, UserRole.AKUNTAN_DAPUR)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Kirim ulang link aktivasi ke email user' })
+  async resendActivation(@Param('userId') userId: string) {
+    await this.usersService.resendActivation(userId);
+    return { message: 'Link aktivasi dikirim ulang' };
+  }
 }

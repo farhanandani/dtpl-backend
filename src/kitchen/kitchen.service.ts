@@ -144,8 +144,11 @@ export class KitchenService {
       updatedAt: kitchen.updatedAt,
       name: kitchen.name,
       address: kitchen.address,
-      kepalaDapurName: kitchen.kepalaDapur.name,
-      kepalaDapurEmail: kitchen.kepalaDapur.email,
+      // Dapur bisa sementara tanpa kepala (mis. akun kepala dapurnya dihapus).
+      kepalaDapurId: kitchen.kepalaDapur?.id ?? null,
+      kepalaDapurName: kitchen.kepalaDapur?.name ?? null,
+      kepalaDapurEmail: kitchen.kepalaDapur?.email ?? null,
+      kepalaDapurStatus: kitchen.kepalaDapur?.status ?? null,
     };
   }
 }

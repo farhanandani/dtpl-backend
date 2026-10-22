@@ -1,12 +1,14 @@
-import { ApiProperty, PartialType } from '@nestjs/swagger';
+import { ApiProperty, OmitType, PartialType } from '@nestjs/swagger';
+import { IsOptional, IsString, MinLength } from 'class-validator';
 import { CreateUsersDto } from './create-user.dto';
-import { IsArray, IsEnum, IsOptional } from 'class-validator';
-import { UserRole } from '@App/enum/role.enum';
 
-export class UpdateUsersDto extends PartialType(CreateUsersDto) {
-  @ApiProperty({ example: [UserRole.KEPALA_DAPUR], isArray: true, enum: UserRole })
-  @IsArray()
-  @IsEnum(UserRole, { each: true })
+// Role tidak dapat diubah setelah akun dibuat — makanya tidak di-extend dari CreateUsersDto.
+export class UpdateUsersDto extends PartialType(
+  OmitType(CreateUsersDto, ['role'] as const),
+) {
+  @ApiProperty({ example: 'newsupersecret123', required: false })
+  @IsString()
+  @MinLength(8)
   @IsOptional()
-  roles?: UserRole[];
+  password?: string;
 }
