@@ -293,6 +293,8 @@ export class OrdersService {
       productId: product.id,
       productName: product.name,
       satuanSymbol: product.satuan.getEntity().symbol,
+      // Berat 1 satuan turunan (gram), supaya dapur tahu ukuran sebenarnya. null untuk satuan baku.
+      gramPerUnit: product.gramPerUnit ?? null,
       quantity: order.quantity,
       unitPrice: order.unitPrice,
       totalPrice: order.totalPrice,
