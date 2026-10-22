@@ -58,5 +58,6 @@ report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 /graphify-out
 spec.md
 
-# Migrations
-/src/database/migrations
+# Migrations di-commit supaya semua orang (dan server) memakai urutan skema yang sama.
+# Snapshot hanya cache lokal migration:create.
+/src/database/migrations/.snapshot-*.json
