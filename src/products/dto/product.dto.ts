@@ -122,6 +122,18 @@ export class SetLowStockThresholdDto {
   lowStockThreshold!: number | null;
 }
 
+export class SetCatalogStockDto {
+  @ApiProperty({
+    example: 50,
+    nullable: true,
+    description: 'Jumlah yang ditawarkan di katalog, maks. stok. null = seluruh stok ditawarkan.',
+  })
+  @ValidateIf((dto: SetCatalogStockDto) => dto.catalogStock !== null)
+  @IsInt({ message: 'Jumlah di katalog harus bilangan bulat' })
+  @Min(0, { message: 'Jumlah di katalog tidak boleh negatif' })
+  catalogStock!: number | null;
+}
+
 export class MyProductsQueryDto extends PaginationDto {
   @ApiPropertyOptional({ description: 'true: hanya produk yang stoknya di bawah batas minimum' })
   @IsOptional()
@@ -146,4 +158,10 @@ export class CatalogQueryDto extends PaginationDto {
   @Transform(({ value }) => value === true || value === 'true')
   @IsBoolean()
   onlyMyKitchen?: boolean;
+
+  @ApiPropertyOptional({ description: 'true: hanya produk yang masih bisa dipesan (stok tersedia > 0)' })
+  @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true')
+  @IsBoolean()
+  inStock?: boolean;
 }

@@ -18,6 +18,7 @@ import {
   CatalogQueryDto,
   CreateProductDto,
   MyProductsQueryDto,
+  SetCatalogStockDto,
   SetLowStockThresholdDto,
   SetVisibilityDto,
   UpdateProductDto,
@@ -115,6 +116,16 @@ export class ProductsController {
     );
   }
 
+  @Patch(':productId/catalog-stock')
+  @ApiOperation({ summary: 'Atur jumlah yang ditawarkan di katalog (maks. stok, null = seluruh stok)' })
+  setCatalogStock(
+    @CurrentUser() caller: AuthenticatedUser,
+    @Param('productId', ParseUUIDPipe) productId: string,
+    @Body() dto: SetCatalogStockDto,
+  ) {
+    return this.productsService.setCatalogStock(caller, productId, dto.catalogStock);
+  }
+
   @Get(':productId/stock-history')
   @ApiOperation({ summary: 'Riwayat perubahan stok satu produk (terbaru dulu)' })
   findStockHistory(
@@ -140,5 +151,11 @@ export class CatalogController {
     @Query() dto: CatalogQueryDto,
   ) {
     return this.productsService.findCatalog(caller, dto);
+  }
+
+  @Get(':productId')
+  @ApiOperation({ summary: 'Detail produk di katalog (hanya yang tampil)' })
+  findOne(@Param('productId', ParseUUIDPipe) productId: string) {
+    return this.productsService.findCatalogProduct(productId);
   }
 }

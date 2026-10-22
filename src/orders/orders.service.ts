@@ -27,6 +27,7 @@ import type { AuthenticatedUser } from '@App/common/decorators/current-user.deco
 import { requireCallerKitchen } from '@App/common/utils/kitchen-scope.util';
 import { getOrCreateTengkulakProfile } from '@App/common/utils/tengkulak-profile.util';
 import { recordStockMovement } from '@App/products/stock-movement.util';
+import { availableStock } from '@App/products/available-stock.util';
 import { StockMovementType } from '@App/enum/stock-movement-type.enum';
 
 const ORDER_POPULATE = ['kitchen', 'tengkulak', 'product', 'product.satuan'] as const;
@@ -180,6 +181,9 @@ export class OrdersService {
           { lockMode: LockMode.PESSIMISTIC_WRITE },
         );
         product.stock += order.quantity;
+        if (product.catalogStock != null) {
+          product.catalogStock += order.quantity;
+        }
         recordStockMovement(em, product, {
           type: StockMovementType.PESANAN_DITOLAK,
           quantity: order.quantity,
@@ -225,13 +229,18 @@ export class OrdersService {
     if (!product.isVisible) {
       throw new BadRequestException('Produk sedang tidak tersedia di katalog');
     }
-    if (dto.quantity > product.stock) {
+    // Yang boleh dipesan dibatasi jumlah di katalog, kalau tengkulak mengaturnya.
+    const available = availableStock(product);
+    if (dto.quantity > available) {
       throw new BadRequestException(
-        `Stok tidak mencukupi. Sisa stok: ${product.stock}`,
+        `Stok tidak mencukupi. Sisa stok: ${available}`,
       );
     }
 
     product.stock -= dto.quantity;
+    if (product.catalogStock != null) {
+      product.catalogStock -= dto.quantity;
+    }
 
     const kitchen = await em.findOneOrFail(Kitchen, { id: kitchenId });
     const order = em.create(Order, {
