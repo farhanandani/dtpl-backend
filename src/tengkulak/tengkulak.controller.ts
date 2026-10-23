@@ -43,8 +43,11 @@ export class TengkulakController {
   @Get('lookup')
   @Roles(UserRole.AKUNTAN_DAPUR)
   @ApiOperation({ summary: 'Cari tengkulak by nomor HP di semua dapur (null kalau belum ada)' })
-  lookup(@Query() dto: LookupTengkulakDto) {
-    return this.tengkulakService.lookupByPhone(dto.phone);
+  lookup(
+    @CurrentUser() caller: AuthenticatedUser,
+    @Query() dto: LookupTengkulakDto,
+  ) {
+    return this.tengkulakService.lookupByPhone(caller, dto.phone);
   }
 
   @Post()

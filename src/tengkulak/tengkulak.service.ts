@@ -40,7 +40,7 @@ export class TengkulakService {
     );
 
     return {
-      items: await Promise.all(items.map((t) => this.serialize(t))),
+      items: await Promise.all(items.map((t) => this.serialize(t, kitchen.id))),
       meta: {
         total,
         page,
@@ -51,13 +51,14 @@ export class TengkulakService {
   }
 
   // Cari di semua dapur, supaya tengkulak yang sudah terdaftar cukup dihubungkan, bukan dibuat ulang.
-  async lookupByPhone(phone: string) {
+  async lookupByPhone(caller: AuthenticatedUser, phone: string) {
+    const kitchen = await requireCallerKitchen(this.em, caller.userId);
     const tengkulak = await this.em.findOne(
       Tengkulak,
       { phone },
       { populate: ['kitchens'] },
     );
-    return tengkulak ? this.serialize(tengkulak) : null;
+    return tengkulak ? this.serialize(tengkulak, kitchen.id) : null;
   }
 
   async create(caller: AuthenticatedUser, dto: CreateTengkulakDto) {
@@ -101,7 +102,7 @@ export class TengkulakService {
     if (user && activationToken) {
       await this.emailService.sendActivation(user.email, user.name, activationToken);
     }
-    return this.serialize(tengkulak);
+    return this.serialize(tengkulak, kitchen.id);
   }
 
   // Dapur user tengkulak diambil dari profil ini, jadi akunnya otomatis ikut terhubung.
@@ -120,11 +121,12 @@ export class TengkulakService {
       tengkulak.kitchens.add(kitchen);
       await this.em.flush();
     }
-    return this.serialize(tengkulak);
+    return this.serialize(tengkulak, kitchen.id);
   }
 
   // Butuh `kitchens` sudah di-populate.
-  private async serialize(tengkulak: Tengkulak) {
+  // Dapur lain tempat tengkulak terdaftar tidak ditampilkan ke dapur pemanggil.
+  private async serialize(tengkulak: Tengkulak, viewerKitchenId: string) {
     const catalogProductCount = await this.em.count(Product, {
       tengkulak: tengkulak.id,
       isVisible: true,
@@ -141,6 +143,7 @@ export class TengkulakService {
       hasAccount: tengkulak.user != null,
       kitchens: tengkulak.kitchens
         .getItems()
+        .filter((k) => k.id === viewerKitchenId)
         .map((k) => ({ id: k.id, name: k.name })),
       catalogProductCount,
       createdAt: tengkulak.createdAt,
