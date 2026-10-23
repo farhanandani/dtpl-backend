@@ -12,9 +12,12 @@ import {
   IsUUID,
   Matches,
   MaxLength,
+  Min,
+  ValidateIf,
 } from 'class-validator';
 import { PaginationDto } from '@App/common/dto/pagination.dto';
 import { OrderStatus } from '@App/enum/order-status.enum';
+import { ReceiptCondition } from '@App/enum/receipt-condition.enum';
 
 // aktif: masih berjalan (menunggu, diproses, dikirim). riwayat: sudah selesai atau ditolak.
 export const ORDER_VIEWS = ['aktif', 'riwayat'] as const;
@@ -50,6 +53,25 @@ export class CreateOrderDto {
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
+  note?: string;
+}
+
+export class CompleteOrderDto {
+  @ApiProperty({ example: 18, description: 'Jumlah yang benar-benar diterima, maks. jumlah pesanan' })
+  @IsInt({ message: 'Jumlah diterima harus bilangan bulat' })
+  @Min(0, { message: 'Jumlah diterima tidak boleh negatif' })
+  receivedQuantity!: number;
+
+  @ApiProperty({ enum: ReceiptCondition })
+  @IsEnum(ReceiptCondition, { message: 'Kondisi pesanan harus sesuai atau tidak sesuai' })
+  condition!: ReceiptCondition;
+
+  @ApiPropertyOptional({ example: '2 kg daun layu', description: 'Wajib kalau tidak sesuai' })
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @ValidateIf((dto: CompleteOrderDto) => dto.condition === ReceiptCondition.TIDAK_SESUAI || Boolean(dto.note))
+  @IsString()
+  @IsNotEmpty({ message: 'Catatan wajib diisi kalau pesanan tidak sesuai' })
+  @MaxLength(1000, { message: 'Catatan maksimal 1000 karakter' })
   note?: string;
 }
 

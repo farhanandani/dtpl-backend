@@ -13,6 +13,7 @@ import {
 import { Order } from './entities/order.entity';
 import { OrderStatusLog } from './entities/order-status-log.entity';
 import {
+  CompleteOrderDto,
   CreateOrderDto,
   OrderView,
   OrdersQueryDto,
@@ -23,6 +24,7 @@ import { Product } from '@App/products/entities/product.entity';
 import { Tengkulak } from '@App/tengkulak/entities/tengkulak.entity';
 import { User } from '@App/users/entities/user.entity';
 import { OrderStatus } from '@App/enum/order-status.enum';
+import { ReceiptCondition } from '@App/enum/receipt-condition.enum';
 import { UserRole } from '@App/enum/role.enum';
 import type { AuthenticatedUser } from '@App/common/decorators/current-user.decorator';
 import { requireCallerKitchen } from '@App/common/utils/kitchen-scope.util';
@@ -204,11 +206,34 @@ export class OrdersService {
     });
   }
 
-  complete(caller: AuthenticatedUser, orderId: string) {
+  complete(caller: AuthenticatedUser, orderId: string, dto: CompleteOrderDto) {
     return this.transition(caller, orderId, {
       by: 'dapur',
       from: OrderStatus.DIKIRIM,
       to: OrderStatus.SELESAI,
+      apply: async (order) => {
+        if (dto.receivedQuantity > order.quantity) {
+          throw new BadRequestException(
+            `Jumlah diterima tidak boleh melebihi jumlah pesanan (${order.quantity})`,
+          );
+        }
+        if (
+          dto.receivedQuantity !== order.quantity &&
+          dto.condition === ReceiptCondition.SESUAI
+        ) {
+          throw new BadRequestException(
+            'Jumlah diterima berbeda dari pesanan, tandai sebagai tidak sesuai',
+          );
+        }
+        order.receivedQuantity = dto.receivedQuantity;
+        order.receiptCondition = dto.condition;
+        order.receiptNote = dto.note || null;
+      },
+      logNote: (order) =>
+        `Diterima ${order.receivedQuantity} dari ${order.quantity}, ` +
+        (order.receiptCondition === ReceiptCondition.SESUAI
+          ? 'sesuai'
+          : `tidak sesuai: ${order.receiptNote}`),
     });
   }
 
@@ -341,6 +366,8 @@ export class OrdersService {
       from: OrderStatus;
       to: OrderStatus;
       apply?: (order: Order, em: EntityManager) => Promise<void>;
+      // Keterangan di riwayat status; bawaan: alasan penolakan.
+      logNote?: (order: Order) => string;
     },
   ) {
     await this.em.transactional(async (em) => {
@@ -364,7 +391,12 @@ export class OrdersService {
 
       order.status = options.to;
       await options.apply?.(order, em);
-      this.logStatus(em, order, caller.userId, order.rejectionReason);
+      this.logStatus(
+        em,
+        order,
+        caller.userId,
+        options.logNote?.(order) ?? order.rejectionReason,
+      );
     });
 
     return this.serialize(await this.findOrderOrFail(orderId));
@@ -433,6 +465,9 @@ export class OrdersService {
           : String(deliveryDate),
       note: order.note,
       rejectionReason: order.rejectionReason,
+      receivedQuantity: order.receivedQuantity ?? null,
+      receiptCondition: order.receiptCondition ?? null,
+      receiptNote: order.receiptNote ?? null,
       createdAt: order.createdAt,
       updatedAt: order.updatedAt,
     };

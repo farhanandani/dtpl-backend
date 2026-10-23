@@ -11,7 +11,12 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { OrdersService } from './orders.service';
-import { CreateOrderDto, OrdersQueryDto, RejectOrderDto } from './dto/order.dto';
+import {
+  CompleteOrderDto,
+  CreateOrderDto,
+  OrdersQueryDto,
+  RejectOrderDto,
+} from './dto/order.dto';
 import { JwtAuthGuard } from '@App/auth/guards/jwt-auth.guard';
 import { RolesGuard } from '@App/common/guards/roles.guard';
 import { Roles } from '@App/common/decorators/roles.decorator';
@@ -89,11 +94,12 @@ export class OrdersController {
 
   @Patch(':orderId/complete')
   @Roles(UserRole.AKUNTAN_DAPUR)
-  @ApiOperation({ summary: 'dikirim -> selesai (dapur pemesan)' })
+  @ApiOperation({ summary: 'dikirim -> selesai: dapur mencatat jumlah diterima, kondisi, dan catatan' })
   complete(
     @CurrentUser() caller: AuthenticatedUser,
     @Param('orderId', ParseUUIDPipe) orderId: string,
+    @Body() dto: CompleteOrderDto,
   ) {
-    return this.ordersService.complete(caller, orderId);
+    return this.ordersService.complete(caller, orderId, dto);
   }
 }

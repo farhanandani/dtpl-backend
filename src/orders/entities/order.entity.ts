@@ -1,6 +1,7 @@
 import { defineEntity, InferEntity } from '@mikro-orm/core';
 import { BaseEntity } from '@App/common/base.entity';
 import { OrderStatus } from '@App/enum/order-status.enum';
+import { ReceiptCondition } from '@App/enum/receipt-condition.enum';
 import { Kitchen } from '@App/kitchen/entities/kitchen.entity';
 import { Product } from '@App/products/entities/product.entity';
 import { Tengkulak } from '@App/tengkulak/entities/tengkulak.entity';
@@ -23,6 +24,10 @@ export const Order = defineEntity({
     deliveryDate: p.date(),
     note: p.text().nullable(),
     rejectionReason: p.text().nullable(),
+    // Diisi dapur saat konfirmasi penerimaan (dikirim -> selesai).
+    receivedQuantity: p.integer().nullable(),
+    receiptCondition: p.enum(() => ReceiptCondition).nullable(),
+    receiptNote: p.text().nullable(),
     createdBy: () =>
       p.manyToOne(User).nullable().deleteRule('set null').ref(),
   }),
