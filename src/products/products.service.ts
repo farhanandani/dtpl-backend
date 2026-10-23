@@ -29,6 +29,7 @@ import { PaginationDto } from '@App/common/dto/pagination.dto';
 import { requireCallerKitchen } from '@App/common/utils/kitchen-scope.util';
 import { getOrCreateTengkulakProfile } from '@App/common/utils/tengkulak-profile.util';
 import { StorageService } from '@App/storage/storage.service';
+import { Order } from '@App/orders/entities/order.entity';
 
 const PHOTO_MIME_TYPES = ['image/jpeg', 'image/png'];
 const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
@@ -204,6 +205,12 @@ export class ProductsService {
       if (!newSatuan) {
         throw new NotFoundException('Satuan tidak ditemukan');
       }
+      // Pesanan lama menampilkan satuan dari produk, jadi satuan dikunci begitu produk pernah dipesan.
+      if ((await this.em.count(Order, { product: product.id })) > 0) {
+        throw new BadRequestException(
+          'Satuan tidak dapat diubah karena produk sudah pernah dipesan',
+        );
+      }
       satuan = newSatuan;
       product.satuan = ref(newSatuan);
       // Ganti satuan: konversi gram lama tidak berlaku lagi, harus diisi ulang.
@@ -222,6 +229,10 @@ export class ProductsService {
     }
     if (dto.price !== undefined) {
       product.price = dto.price;
+    }
+    // null = matikan peringatan stok menipis.
+    if (dto.lowStockThreshold !== undefined) {
+      product.lowStockThreshold = dto.lowStockThreshold ?? null;
     }
     if (dto.isVisible !== undefined) {
       product.isVisible = dto.isVisible;
