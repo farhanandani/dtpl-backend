@@ -18,6 +18,7 @@ import { MasterSubKategoriModule } from './master-sub-kategori/master-sub-katego
 import { TengkulakModule } from './tengkulak/tengkulak.module';
 import { ProductsModule } from './products/products.module';
 import { OrdersModule } from './orders/orders.module';
+import { ReportsModule } from './reports/reports.module';
 
 @Module({
   imports: [
@@ -46,6 +47,7 @@ import { OrdersModule } from './orders/orders.module';
     TengkulakModule,
     ProductsModule,
     OrdersModule,
+    ReportsModule,
   ],
 })
 export class AppModule implements NestModule {

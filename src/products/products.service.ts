@@ -5,7 +5,13 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { EntityManager, FilterQuery, LockMode, raw } from '@mikro-orm/core';
+import {
+  EntityManager,
+  FilterQuery,
+  LockMode,
+  raw,
+  ref,
+} from '@mikro-orm/core';
 import { Product } from './entities/product.entity';
 import { StockMovement } from './entities/stock-movement.entity';
 import { recordStockMovement } from './stock-movement.util';
@@ -15,6 +21,7 @@ import {
   CreateProductDto,
   MAX_PRODUCT_PHOTOS,
   MyProductsQueryDto,
+  UpdateProductDto,
 } from './dto/product.dto';
 import { StockMovementType } from '@App/enum/stock-movement-type.enum';
 import { Files } from '@App/files/entities/file.entity';
