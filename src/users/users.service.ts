@@ -11,6 +11,7 @@ import { User } from './entities/user.entity';
 import { CreateUsersDto } from './dto/create-user.dto';
 import { UpdateUsersDto } from './dto/update-user.dto';
 import { ListUsersDto } from './dto/list-users.dto';
+import { UpdateUserStatusDto } from './dto/update-user-status.dto';
 import { primaryRoleOf, roleNamesOf, serializeUser } from './user.serializer';
 import { Role } from '@App/roles/entities/role.entity';
 import { Kitchen } from '@App/kitchen/entities/kitchen.entity';
@@ -77,6 +78,9 @@ export class UsersService {
     }
     if (dto.role) {
       where.roles = { name: dto.role };
+    }
+    if (dto.status) {
+      where.status = dto.status;
     }
 
     const [users, total] = await this.em.findAndCount(User, where, {
@@ -210,6 +214,35 @@ export class UsersService {
     await this.em.remove(user).flush();
 
     return `Success delete user ${user.name}`;
+  }
+
+  // Hanya Superadmin (dibatasi di controller).
+  async updateStatus(caller: AuthenticatedUser, userId: string, dto: UpdateUserStatusDto) {
+    if (userId === caller.userId) {
+      throw new BadRequestException('Anda tidak dapat mengubah status akun sendiri');
+    }
+
+    const user = await this.findById(userId);
+    if (!user) {
+      throw new NotFoundException('User tidak ditemukan');
+    }
+    if (user.status === UserStatus.MENUNGGU_AKTIVASI) {
+      throw new BadRequestException(
+        'Akun ini belum diaktifkan pemiliknya. Kirim ulang link aktivasi bila perlu.',
+      );
+    }
+
+    if (user.status !== dto.status) {
+      user.status = dto.status;
+      if (dto.status === UserStatus.NONAKTIF) {
+        // Sesi yang sedang berjalan langsung diputus.
+        user.refreshTokenHash = null;
+        user.tokenVersion += 1;
+      }
+      await this.em.flush();
+    }
+
+    return serializeUser(user, await findKitchensForUser(this.em, user.id));
   }
 
   async resendActivation(caller: AuthenticatedUser, userId: string) {
