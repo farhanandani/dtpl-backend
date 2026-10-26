@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -58,6 +59,13 @@ export class AuthService {
       throw new UnauthorizedException('Email atau password salah');
     }
 
+    // Dicek setelah password benar supaya status akun tidak bocor ke orang lain.
+    if (user.status === UserStatus.NONAKTIF) {
+      throw new ForbiddenException(
+        'Akun Anda dinonaktifkan. Hubungi Superadmin untuk mengaktifkan kembali.',
+      );
+    }
+
     // Single-login: access token di perangkat lain langsung tidak berlaku.
     user.tokenVersion += 1;
     return this.issueTokens(user);
@@ -67,7 +75,7 @@ export class AuthService {
     const payload = await this.verifyRefreshToken(dto.refreshToken);
 
     const user = await this.usersService.findById(payload.sub);
-    if (!user || !user.refreshTokenHash) {
+    if (!user || !user.refreshTokenHash || user.status !== UserStatus.AKTIF) {
       throw new UnauthorizedException('Refresh token tidak valid');
     }
 
