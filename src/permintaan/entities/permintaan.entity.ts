@@ -6,8 +6,8 @@ import { MasterKategori } from '@App/master-kategori/entities/master-kategori.en
 import { MasterSatuan } from '@App/master-satuan/entities/master-satuan.entity';
 import { User } from '@App/users/entities/user.entity';
 
-// Kebutuhan bahan pangan yang disampaikan dapur supaya tengkulak tahu permintaan yang perlu dipenuhi (SCM#37).
-// Tidak terikat ke produk atau tengkulak tertentu.
+// Permintaan kebutuhan bahan pangan yang dibuka dapur sebagai open tender (SCM#37).
+// Tidak terikat ke produk atau tengkulak tertentu; semua tengkulak boleh menawar (SCM#38).
 export const Permintaan = defineEntity({
   name: 'Permintaan',
   tableName: 'permintaan',
@@ -19,16 +19,20 @@ export const Permintaan = defineEntity({
       .default(PermintaanStatus.TERBUKA)
       .index(),
     kitchen: () => p.manyToOne(Kitchen).ref(),
-    // Nama bahan bebas, mis. "Wortel" atau "Bayam hijau".
+    // Nama bahan bebas, mis. "Cabai merah keriting".
     itemName: p.string(),
     kategori: () => p.manyToOne(MasterKategori).ref(),
     satuan: () => p.manyToOne(MasterSatuan).ref(),
     quantity: p.integer(),
+    // Kualitas minimal yang diterima dapur, mis. "Segar, merah merata, tidak busuk".
+    minQuality: p.text(),
     // Tanggal paling lambat bahan dibutuhkan di dapur.
     neededDate: p.date().index(),
+    // Hari terakhir tengkulak boleh menawar (sampai akhir hari, WIB). Tidak melewati neededDate.
+    offerDeadline: p.date().index(),
     note: p.text().nullable(),
     cancellationReason: p.text().nullable(),
-    // Waktu permintaan ditandai terpenuhi atau dibatalkan.
+    // Waktu permintaan terpenuhi, dibatalkan, atau kedaluwarsa.
     closedAt: p.datetime().nullable(),
     createdBy: () => p.manyToOne(User).nullable().deleteRule('set null').ref(),
   }),

@@ -3,6 +3,7 @@ import { BaseEntity } from '@App/common/base.entity';
 import { OrderStatus } from '@App/enum/order-status.enum';
 import { ReceiptCondition } from '@App/enum/receipt-condition.enum';
 import { Kitchen } from '@App/kitchen/entities/kitchen.entity';
+import { Permintaan } from '@App/permintaan/entities/permintaan.entity';
 import { Product } from '@App/products/entities/product.entity';
 import { Tengkulak } from '@App/tengkulak/entities/tengkulak.entity';
 import { User } from '@App/users/entities/user.entity';
@@ -30,6 +31,9 @@ export const Order = defineEntity({
     receiptNote: p.text().nullable(),
     createdBy: () =>
       p.manyToOne(User).nullable().deleteRule('set null').ref(),
+    // Diisi kalau pesanan terbentuk dari penawaran terpilih atas permintaan dapur (SCM#38).
+    // Pesanan ini tidak memotong stok produk, karena barangnya disiapkan khusus untuk permintaan.
+    permintaan: () => p.manyToOne(Permintaan).nullable().ref(),
   }),
 });
 

@@ -11,6 +11,7 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { PermintaanService } from './permintaan.service';
+import { PenawaranService } from './penawaran.service';
 import {
   CancelPermintaanDto,
   CreatePermintaanDto,
@@ -24,19 +25,22 @@ import { CurrentUser } from '@App/common/decorators/current-user.decorator';
 import type { AuthenticatedUser } from '@App/common/decorators/current-user.decorator';
 import { UserRole } from '@App/enum/role.enum';
 
-// Permintaan kebutuhan dapur (SCM#37). Akuntan Dapur mengelola, Kepala Dapur hanya melihat,
+// Permintaan kebutuhan dapur sebagai open tender (SCM#37). Akuntan Dapur mengelola, Kepala Dapur hanya melihat,
 // Tengkulak melihat permintaan terbuka dari semua dapur. Superadmin tidak punya akses, sama seperti pesanan.
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('permintaan')
 export class PermintaanController {
-  constructor(private readonly permintaanService: PermintaanService) {}
+  constructor(
+    private readonly permintaanService: PermintaanService,
+    private readonly penawaranService: PenawaranService,
+  ) {}
 
   @Get()
   @Roles(UserRole.AKUNTAN_DAPUR, UserRole.KEPALA_DAPUR, UserRole.TENGKULAK)
   @ApiOperation({
     summary:
-      'Permintaan dapur pemanggil / permintaan terbuka dari semua dapur untuk tengkulak',
+      'Dapur: permintaan dapurnya + jumlah penawaran. Tengkulak: permintaan terbuka dari semua dapur + penawarannya sendiri',
   })
   findAll(
     @CurrentUser() caller: AuthenticatedUser,
@@ -57,7 +61,7 @@ export class PermintaanController {
 
   @Post()
   @Roles(UserRole.AKUNTAN_DAPUR)
-  @ApiOperation({ summary: 'Buat permintaan kebutuhan untuk dapur pemanggil' })
+  @ApiOperation({ summary: 'Buka permintaan untuk dapur pemanggil' })
   create(
     @CurrentUser() caller: AuthenticatedUser,
     @Body() dto: CreatePermintaanDto,
@@ -67,7 +71,9 @@ export class PermintaanController {
 
   @Patch(':id')
   @Roles(UserRole.AKUNTAN_DAPUR)
-  @ApiOperation({ summary: 'Ubah permintaan yang masih terbuka' })
+  @ApiOperation({
+    summary: 'Ubah permintaan yang terbuka dan belum mendapat penawaran',
+  })
   update(
     @CurrentUser() caller: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,
@@ -76,24 +82,42 @@ export class PermintaanController {
     return this.permintaanService.update(caller, id, dto);
   }
 
-  @Patch(':id/fulfill')
-  @Roles(UserRole.AKUNTAN_DAPUR)
-  @ApiOperation({ summary: 'terbuka -> terpenuhi' })
-  fulfill(
-    @CurrentUser() caller: AuthenticatedUser,
-    @Param('id', ParseUUIDPipe) id: string,
-  ) {
-    return this.permintaanService.fulfill(caller, id);
-  }
-
   @Patch(':id/cancel')
   @Roles(UserRole.AKUNTAN_DAPUR)
-  @ApiOperation({ summary: 'terbuka -> dibatalkan, dengan alasan' })
+  @ApiOperation({
+    summary: 'terbuka -> dibatalkan, dengan alasan, selama belum ada penawaran',
+  })
   cancel(
     @CurrentUser() caller: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: CancelPermintaanDto,
   ) {
     return this.permintaanService.cancel(caller, id, dto);
+  }
+
+  @Get(':id/penawaran')
+  @Roles(UserRole.AKUNTAN_DAPUR, UserRole.KEPALA_DAPUR)
+  @ApiOperation({
+    summary: 'Bandingkan semua penawaran yang masuk pada satu permintaan',
+  })
+  listOffers(
+    @CurrentUser() caller: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.permintaanService.listOffers(caller, id);
+  }
+
+  @Patch(':id/penawaran/:penawaranId/select')
+  @Roles(UserRole.AKUNTAN_DAPUR)
+  @ApiOperation({
+    summary:
+      'Pilih satu penawaran: permintaan terpenuhi, penawaran lain ditolak, pesanan terbentuk',
+  })
+  select(
+    @CurrentUser() caller: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('penawaranId', ParseUUIDPipe) penawaranId: string,
+  ) {
+    return this.penawaranService.select(caller, id, penawaranId);
   }
 }

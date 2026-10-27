@@ -16,10 +16,12 @@ import {
 import { PaginationDto } from '@App/common/dto/pagination.dto';
 import { PermintaanStatus } from '@App/enum/permintaan-status.enum';
 
-const trim = ({ value }: { value: unknown }) =>
+export const trim = ({ value }: { value: unknown }) =>
   typeof value === 'string' ? value.trim() : value;
 
-// terdekat: tanggal butuh paling dekat dulu. terbaru: yang terakhir dibuat dulu.
+export const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+// terdekat: batas waktu penawaran paling dekat dulu. terbaru: yang terakhir dibuat dulu.
 export const PERMINTAAN_SORTS = ['terdekat', 'terbaru'] as const;
 export type PermintaanSort = (typeof PERMINTAAN_SORTS)[number];
 
@@ -53,7 +55,7 @@ export class PermintaanQueryDto extends PaginationDto {
 }
 
 export class CreatePermintaanDto {
-  @ApiProperty({ example: 'Wortel' })
+  @ApiProperty({ example: 'Cabai merah keriting' })
   @Transform(trim)
   @IsString()
   @IsNotEmpty({ message: 'Nama bahan wajib diisi' })
@@ -68,22 +70,40 @@ export class CreatePermintaanDto {
   @IsUUID('all', { message: 'Satuan tidak valid' })
   masterSatuanId!: string;
 
-  @ApiProperty({ example: 50 })
+  @ApiProperty({ example: 1000 })
   @IsInt({ message: 'Jumlah harus bilangan bulat' })
   @IsPositive({ message: 'Jumlah harus lebih dari 0' })
   quantity!: number;
+
+  @ApiProperty({ example: 'Segar, merah merata, tidak busuk' })
+  @Transform(trim)
+  @IsString()
+  @IsNotEmpty({ message: 'Kualitas minimal wajib diisi' })
+  @MaxLength(500, { message: 'Kualitas minimal maksimal 500 karakter' })
+  minQuality!: string;
 
   @ApiProperty({
     example: '2026-11-05',
     description: 'YYYY-MM-DD, tidak boleh sebelum hari ini',
   })
-  @Matches(/^\d{4}-\d{2}-\d{2}$/, {
-    message: 'Format tanggal butuh harus YYYY-MM-DD',
+  @Matches(DATE_PATTERN, {
+    message: 'Format tanggal dibutuhkan harus YYYY-MM-DD',
   })
-  @IsDateString({}, { message: 'Tanggal butuh tidak valid' })
+  @IsDateString({}, { message: 'Tanggal dibutuhkan tidak valid' })
   neededDate!: string;
 
-  @ApiPropertyOptional({ example: 'Ukuran sedang, tidak layu' })
+  @ApiProperty({
+    example: '2026-11-01',
+    description:
+      'YYYY-MM-DD, hari terakhir tengkulak boleh menawar. Antara hari ini dan tanggal dibutuhkan',
+  })
+  @Matches(DATE_PATTERN, {
+    message: 'Format batas waktu penawaran harus YYYY-MM-DD',
+  })
+  @IsDateString({}, { message: 'Batas waktu penawaran tidak valid' })
+  offerDeadline!: string;
+
+  @ApiPropertyOptional({ example: 'Dikirim pagi sebelum jam 7' })
   @IsOptional()
   @Transform(trim)
   @IsString()
