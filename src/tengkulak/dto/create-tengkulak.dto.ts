@@ -70,7 +70,7 @@ export class LookupTengkulakDto {
   phone!: string;
 }
 
-// Kalau tengkulak punya akun login, nama & email akunnya ikut diubah.
+// Dipakai tengkulak untuk mengubah profilnya sendiri. Nama & email akun login ikut diubah.
 export class UpdateTengkulakDto extends PartialType(
   OmitType(CreateTengkulakDto, ['createAccount'] as const),
 ) {}

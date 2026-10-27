@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { EntityManager, FilterQuery } from '@mikro-orm/core';
 import { Tengkulak } from './entities/tengkulak.entity';
+import { TengkulakLinkRequest } from './entities/tengkulak-link-request.entity';
 import {
   CreateTengkulakDto,
   SearchTengkulakDto,
@@ -15,8 +16,11 @@ import { Product } from '@App/products/entities/product.entity';
 import { User } from '@App/users/entities/user.entity';
 import { UsersService } from '@App/users/users.service';
 import { UserRole } from '@App/enum/role.enum';
+import { UserStatus } from '@App/enum/user-status.enum';
+import { LinkRequestStatus } from '@App/enum/link-request-status.enum';
 import type { AuthenticatedUser } from '@App/common/decorators/current-user.decorator';
 import { requireCallerKitchen } from '@App/common/utils/kitchen-scope.util';
+import { getOrCreateTengkulakProfile } from '@App/common/utils/tengkulak-profile.util';
 import { EmailService } from '@App/email/email.service';
 
 @Injectable()
@@ -182,8 +186,9 @@ export class TengkulakService {
     return this.serialize(tengkulak, kitchen.id);
   }
 
-  // Dapur user tengkulak diambil dari profil ini, jadi akunnya otomatis ikut terhubung.
-  async linkToCallerKitchen(caller: AuthenticatedUser, tengkulakId: string) {
+  // Tengkulak harus menyetujui dulu sebelum terhubung, jadi di sini hanya dibuat permintaan
+  // dan tengkulak diberi tahu lewat aplikasi + email.
+  async requestLink(caller: AuthenticatedUser, tengkulakId: string) {
     const kitchen = await requireCallerKitchen(this.em, caller.userId);
     const tengkulak = await this.em.findOne(
       Tengkulak,
@@ -193,25 +198,61 @@ export class TengkulakService {
     if (!tengkulak) {
       throw new NotFoundException('Tengkulak tidak ditemukan');
     }
+    if (tengkulak.kitchens.contains(kitchen)) {
+      return this.serialize(tengkulak, kitchen.id);
+    }
 
-    if (!tengkulak.kitchens.contains(kitchen)) {
-      tengkulak.kitchens.add(kitchen);
+    const user = tengkulak.user?.getEntity() ?? null;
+    if (!user) {
+      throw new BadRequestException(
+        'Tengkulak ini belum punya akun login, jadi tidak bisa menyetujui permintaan',
+      );
+    }
+    if (user.status === UserStatus.NONAKTIF) {
+      throw new BadRequestException('Akun tengkulak ini sedang dinonaktifkan');
+    }
+
+    // Permintaan yang masih menunggu tidak dikirim ulang.
+    const pending = await this.em.findOne(TengkulakLinkRequest, {
+      tengkulak: tengkulak.id,
+      kitchen: kitchen.id,
+      status: LinkRequestStatus.MENUNGGU,
+    });
+    if (!pending) {
+      const requester = await this.em.findOneOrFail(User, caller.userId);
+      this.em.create(TengkulakLinkRequest, {
+        tengkulak,
+        kitchen,
+        requestedBy: requester,
+      });
       await this.em.flush();
+      await this.emailService.sendLinkRequest(
+        user.email,
+        tengkulak.name,
+        kitchen,
+        requester.name,
+      );
     }
     return this.serialize(tengkulak, kitchen.id);
   }
 
-  // Hanya tengkulak yang terhubung ke dapur pemanggil. Tengkulak dapur lain dijawab 404.
-  async update(caller: AuthenticatedUser, tengkulakId: string, dto: UpdateTengkulakDto) {
-    const kitchen = await requireCallerKitchen(this.em, caller.userId);
-    const tengkulak = await this.em.findOne(
-      Tengkulak,
-      { id: tengkulakId, kitchens: kitchen.id },
-      { populate: ['kitchens', 'user'], populateWhere: 'all' },
-    );
-    if (!tengkulak) {
-      throw new NotFoundException('Tengkulak tidak ditemukan');
-    }
+  // Profil tengkulak yang login. Akun lama tanpa profil dibuatkan profilnya.
+  private async callerProfile(caller: AuthenticatedUser) {
+    const user = await this.em.findOneOrFail(User, caller.userId);
+    const profile = await getOrCreateTengkulakProfile(this.em, user);
+    await this.em.populate(profile, ['kitchens', 'user']);
+    return profile;
+  }
+
+  async findOwnProfile(caller: AuthenticatedUser) {
+    const profile = await this.callerProfile(caller);
+    await this.em.flush();
+    return this.serialize(profile, null);
+  }
+
+  // Hanya tengkulak sendiri yang boleh mengubah datanya. Nama & email akun login ikut sinkron.
+  async updateOwnProfile(caller: AuthenticatedUser, dto: UpdateTengkulakDto) {
+    const tengkulak = await this.callerProfile(caller);
 
     if (dto.phone !== undefined && dto.phone !== tengkulak.phone) {
       const existing = await this.em.findOne(Tengkulak, { phone: dto.phone });
@@ -221,7 +262,6 @@ export class TengkulakService {
       tengkulak.phone = dto.phone;
     }
 
-    // Nama & email akun login ikut sinkron dengan profilnya.
     const user = tengkulak.user?.getEntity() ?? null;
     if (dto.email !== undefined && dto.email !== tengkulak.email) {
       if (user) {
@@ -244,7 +284,64 @@ export class TengkulakService {
     }
 
     await this.em.flush();
-    return this.serialize(tengkulak, kitchen.id);
+    return this.serialize(tengkulak, null);
+  }
+
+  // Permintaan hubung dari dapur untuk tengkulak yang login, yang menunggu jawaban paling atas.
+  async findOwnLinkRequests(caller: AuthenticatedUser) {
+    const profile = await this.callerProfile(caller);
+    const requests = await this.em.find(
+      TengkulakLinkRequest,
+      { tengkulak: profile.id },
+      {
+        populate: ['kitchen', 'requestedBy'],
+        orderBy: { createdAt: 'desc' },
+        limit: 50,
+      },
+    );
+    const pending = requests.filter((r) => r.status === LinkRequestStatus.MENUNGGU);
+    const answered = requests.filter((r) => r.status !== LinkRequestStatus.MENUNGGU);
+    return [...pending, ...answered].map((r) => this.serializeLinkRequest(r));
+  }
+
+  async respondLinkRequest(
+    caller: AuthenticatedUser,
+    requestId: string,
+    accept: boolean,
+  ) {
+    const profile = await this.callerProfile(caller);
+    const request = await this.em.findOne(
+      TengkulakLinkRequest,
+      { id: requestId, tengkulak: profile.id },
+      { populate: ['kitchen', 'requestedBy'] },
+    );
+    if (!request) {
+      throw new NotFoundException('Permintaan tidak ditemukan');
+    }
+    if (request.status !== LinkRequestStatus.MENUNGGU) {
+      throw new BadRequestException('Permintaan ini sudah dijawab');
+    }
+
+    request.status = accept ? LinkRequestStatus.DITERIMA : LinkRequestStatus.DITOLAK;
+    request.respondedAt = new Date();
+    if (accept) {
+      profile.kitchens.add(request.kitchen.getEntity());
+    }
+    await this.em.flush();
+    return this.serializeLinkRequest(request);
+  }
+
+  // Butuh `kitchen` dan `requestedBy` sudah di-populate.
+  private serializeLinkRequest(request: TengkulakLinkRequest) {
+    const kitchen = request.kitchen.getEntity();
+    return {
+      id: request.id,
+      status: request.status,
+      kitchen: { id: kitchen.id, name: kitchen.name, address: kitchen.address },
+      requestedByName: request.requestedBy?.getEntity().name ?? null,
+      createdAt: request.createdAt,
+      respondedAt: request.respondedAt ?? null,
+    };
   }
 
   // Butuh `kitchens` dan `user` sudah di-populate. Dapur lain tempat tengkulak terdaftar
@@ -258,6 +355,20 @@ export class TengkulakService {
     const linkedToMyKitchen = tengkulak.kitchens
       .getItems()
       .some((k) => k.id === viewerKitchenId);
+
+    // Permintaan dapur pemanggil ke tengkulak yang belum terhubung: yang menunggu didahulukan,
+    // karena created_at hanya sampai detik sehingga "terbaru" bisa tertukar.
+    const requestWhere = { tengkulak: tengkulak.id, kitchen: viewerKitchenId ?? '' };
+    const lastRequest =
+      viewerKitchenId && !linkedToMyKitchen
+        ? ((await this.em.findOne(TengkulakLinkRequest, {
+            ...requestWhere,
+            status: LinkRequestStatus.MENUNGGU,
+          })) ??
+          (await this.em.findOne(TengkulakLinkRequest, requestWhere, {
+            orderBy: { createdAt: 'desc' },
+          })))
+        : null;
 
     return {
       id: tengkulak.id,
@@ -273,6 +384,11 @@ export class TengkulakService {
       accountStatus: tengkulak.user?.getEntity().status ?? null,
       // false = belum terhubung ke dapur pemanggil (bisa dihubungkan lewat link-kitchen).
       linkedToMyKitchen,
+      // menunggu / ditolak = permintaan hubung terakhir dapur pemanggil; null = belum pernah minta.
+      linkRequestStatus:
+        lastRequest && lastRequest.status !== LinkRequestStatus.DITERIMA
+          ? lastRequest.status
+          : null,
       kitchens: tengkulak.kitchens
         .getItems()
         .filter((k) => viewerKitchenId === null || k.id === viewerKitchenId)

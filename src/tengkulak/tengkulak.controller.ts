@@ -72,25 +72,62 @@ export class TengkulakController {
     return this.tengkulakService.create(caller, dto);
   }
 
-  @Patch(':tengkulakId')
-  @Roles(UserRole.AKUNTAN_DAPUR)
-  @ApiOperation({ summary: 'Ubah data tengkulak yang terhubung ke dapur pemanggil' })
-  update(
+  // Data tengkulak hanya bisa diubah tengkulak itu sendiri, bukan oleh dapur.
+  @Get('me')
+  @Roles(UserRole.TENGKULAK)
+  @ApiOperation({ summary: 'Profil tengkulak yang login' })
+  findOwnProfile(@CurrentUser() caller: AuthenticatedUser) {
+    return this.tengkulakService.findOwnProfile(caller);
+  }
+
+  @Patch('me')
+  @Roles(UserRole.TENGKULAK)
+  @ApiOperation({ summary: 'Ubah profil tengkulak yang login (nama & email akun ikut berubah)' })
+  updateOwnProfile(
     @CurrentUser() caller: AuthenticatedUser,
-    @Param('tengkulakId', ParseUUIDPipe) tengkulakId: string,
     @Body() dto: UpdateTengkulakDto,
   ) {
-    return this.tengkulakService.update(caller, tengkulakId, dto);
+    return this.tengkulakService.updateOwnProfile(caller, dto);
+  }
+
+  @Get('me/link-requests')
+  @Roles(UserRole.TENGKULAK)
+  @ApiOperation({ summary: 'Permintaan hubung dari dapur, yang menunggu jawaban paling atas' })
+  findOwnLinkRequests(@CurrentUser() caller: AuthenticatedUser) {
+    return this.tengkulakService.findOwnLinkRequests(caller);
+  }
+
+  @Patch('me/link-requests/:requestId/accept')
+  @Roles(UserRole.TENGKULAK)
+  @ApiOperation({ summary: 'Setujui permintaan: tengkulak terhubung ke dapur peminta' })
+  acceptLinkRequest(
+    @CurrentUser() caller: AuthenticatedUser,
+    @Param('requestId', ParseUUIDPipe) requestId: string,
+  ) {
+    return this.tengkulakService.respondLinkRequest(caller, requestId, true);
+  }
+
+  @Patch('me/link-requests/:requestId/reject')
+  @Roles(UserRole.TENGKULAK)
+  @ApiOperation({ summary: 'Tolak permintaan hubung dari dapur' })
+  rejectLinkRequest(
+    @CurrentUser() caller: AuthenticatedUser,
+    @Param('requestId', ParseUUIDPipe) requestId: string,
+  ) {
+    return this.tengkulakService.respondLinkRequest(caller, requestId, false);
   }
 
   @Post(':tengkulakId/link-kitchen')
   @HttpCode(HttpStatus.OK)
   @Roles(UserRole.AKUNTAN_DAPUR)
-  @ApiOperation({ summary: 'Hubungkan tengkulak yang sudah ada ke dapur pemanggil' })
+  @ApiOperation({
+    summary:
+      'Minta tengkulak terhubung ke dapur pemanggil. Tengkulak diberi tahu (aplikasi + email) dan harus menyetujui dulu.',
+  })
   linkKitchen(
     @CurrentUser() caller: AuthenticatedUser,
     @Param('tengkulakId', ParseUUIDPipe) tengkulakId: string,
   ) {
-    return this.tengkulakService.linkToCallerKitchen(caller, tengkulakId);
+    return this.tengkulakService.requestLink(caller, tengkulakId);
   }
 }
