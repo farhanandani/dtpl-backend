@@ -29,9 +29,11 @@ import { UserRole } from '@App/enum/role.enum';
 import type { AuthenticatedUser } from '@App/common/decorators/current-user.decorator';
 import { requireCallerKitchen } from '@App/common/utils/kitchen-scope.util';
 import { getOrCreateTengkulakProfile } from '@App/common/utils/tengkulak-profile.util';
+import { NotificationsService } from '@App/notifications/notifications.service';
 import { recordStockMovement } from '@App/products/stock-movement.util';
 import { nextOrderNumber } from './order-number.util';
 import { availableStock } from '@App/products/available-stock.util';
+import { isLowStock } from '@App/products/low-stock.util';
 import { StockMovementType } from '@App/enum/stock-movement-type.enum';
 
 const ORDER_POPULATE = ['kitchen', 'tengkulak', 'product', 'product.satuan'] as const;
@@ -59,7 +61,10 @@ function todayInJakarta(): string {
 
 @Injectable()
 export class OrdersService {
-  constructor(private readonly em: EntityManager) {}
+  constructor(
+    private readonly em: EntityManager,
+    private readonly notificationsService: NotificationsService,
+  ) {}
 
   // Dapur melihat pesanan dapurnya, tengkulak melihat pesanan masuk untuknya. Terbaru dulu.
   async findAll(
@@ -123,7 +128,7 @@ export class OrdersService {
       await this.em
         .getConnection()
         .execute(
-          `SELECT status, COUNT(*) AS count, COALESCE(SUM(total_price), 0) AS total FROM orders WHERE ${scope.column} = ? GROUP BY status`,
+          `SELECT status, COUNT(*) AS count, COALESCE(SUM(total_price - correction_amount), 0) AS total FROM orders WHERE ${scope.column} = ? GROUP BY status`,
           [scope.id],
         );
     const counts = Object.fromEntries(
@@ -294,6 +299,33 @@ export class OrdersService {
       orderId: order.id,
       createdById: caller.userId,
     });
+
+    // Notifikasi dibuat di transaksi yang sama: kalau pesanan gagal dibuat, notifikasinya ikut batal.
+    await this.notificationsService.notifyOrderStatus(
+      em,
+      order,
+      caller.userId,
+    );
+    // Peringatan stok hanya saat batasnya baru terlewati, bukan di setiap pesanan berikutnya.
+    if (product.stock === 0) {
+      await this.notificationsService.notifyStockEmpty(
+        em,
+        order,
+        caller.userId,
+      );
+    } else if (
+      isLowStock(product) &&
+      !isLowStock({
+        stock: product.stock + dto.quantity,
+        lowStockThreshold: product.lowStockThreshold,
+      })
+    ) {
+      await this.notificationsService.notifyStockLow(
+        em,
+        order,
+        caller.userId,
+      );
+    }
     await em.flush();
 
     return order.id;
@@ -386,6 +418,11 @@ export class OrdersService {
         caller.userId,
         options.logNote?.(order) ?? order.rejectionReason,
       );
+      await this.notificationsService.notifyOrderStatus(
+        em,
+        order,
+        caller.userId,
+      );
     });
 
     return this.serialize(await this.findOrderOrFail(orderId));
@@ -448,6 +485,12 @@ export class OrdersService {
       quantity: order.quantity,
       unitPrice: order.unitPrice,
       totalPrice: order.totalPrice,
+      // Koreksi dari sengketa; nilai akhir yang dihitung di laporan dan dashboard.
+      correctionAmount: order.correctionAmount,
+      finalPrice:
+        Math.round(
+          (Number(order.totalPrice) - Number(order.correctionAmount)) * 100,
+        ) / 100,
       deliveryDate:
         deliveryDate instanceof Date
           ? deliveryDate.toISOString().slice(0, 10)

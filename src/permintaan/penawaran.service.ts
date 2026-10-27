@@ -38,6 +38,7 @@ import { PenawaranStatus } from '@App/enum/penawaran-status.enum';
 import { PermintaanStatus } from '@App/enum/permintaan-status.enum';
 import type { AuthenticatedUser } from '@App/common/decorators/current-user.decorator';
 import { requireCallerKitchen } from '@App/common/utils/kitchen-scope.util';
+import { NotificationsService } from '@App/notifications/notifications.service';
 import { getOrCreateTengkulakProfile } from '@App/common/utils/tengkulak-profile.util';
 
 const ORDER_NUMBER_ATTEMPTS = 3;
@@ -75,7 +76,10 @@ function assertAcceptingOffers(permintaan: Permintaan) {
 
 @Injectable()
 export class PenawaranService {
-  constructor(private readonly em: EntityManager) {}
+  constructor(
+    private readonly em: EntityManager,
+    private readonly notificationsService: NotificationsService,
+  ) {}
 
   // Penawaran milik tengkulak pemanggil beserta permintaannya. Penawaran tengkulak lain tidak pernah ikut.
   async findMine(caller: AuthenticatedUser, dto: PenawaranQueryDto) {
@@ -291,6 +295,12 @@ export class PenawaranService {
               note: `Dari penawaran terpilih atas permintaan ${permintaan.requestNumber}`,
               changedBy: em.getReference(User, caller.userId),
             }),
+          );
+          // Sama seperti pesanan dari katalog: tengkulak diberi tahu ada pesanan baru.
+          await this.notificationsService.notifyOrderStatus(
+            em,
+            order,
+            caller.userId,
           );
           await em.flush();
           return order.id;

@@ -121,7 +121,7 @@ export class DashboardService {
       count: Numeric;
       total: Numeric;
     }>(
-      `SELECT o.status, COUNT(*) AS count, COALESCE(SUM(o.total_price), 0) AS total
+      `SELECT o.status, COUNT(*) AS count, COALESCE(SUM(o.total_price - o.correction_amount), 0) AS total
          FROM orders o
          WHERE o.${scope.column} = ? AND o.created_at >= ? AND o.created_at < ?
          GROUP BY o.status`,
@@ -147,7 +147,7 @@ export class DashboardService {
     }>(
       `SELECT DATE_FORMAT(${CREATED_AT_WIB}, ?) AS bucket,
                 COUNT(*) AS orderCount,
-                COALESCE(SUM(CASE WHEN o.status = ? THEN o.total_price ELSE 0 END), 0) AS totalValue
+                COALESCE(SUM(CASE WHEN o.status = ? THEN o.total_price - o.correction_amount ELSE 0 END), 0) AS totalValue
          FROM orders o
          WHERE o.${scope.column} = ? AND o.created_at >= ? AND o.created_at < ?
          GROUP BY bucket`,
@@ -182,7 +182,7 @@ export class DashboardService {
       totalValue: Numeric;
     }>(
       `SELECT p.id AS productId, p.name AS productName, s.symbol AS satuanSymbol,
-              SUM(o.quantity) AS quantity, COUNT(*) AS orderCount, SUM(o.total_price) AS totalValue
+              SUM(o.quantity) AS quantity, COUNT(*) AS orderCount, SUM(o.total_price - o.correction_amount) AS totalValue
        FROM orders o
        JOIN product p ON p.id = o.product_id
        JOIN master_satuan s ON s.id = p.satuan_id
@@ -215,7 +215,7 @@ export class DashboardService {
       orderCount: Numeric;
       totalValue: Numeric;
     }>(
-      `SELECT x.id, x.name, COUNT(*) AS orderCount, SUM(o.total_price) AS totalValue
+      `SELECT x.id, x.name, COUNT(*) AS orderCount, SUM(o.total_price - o.correction_amount) AS totalValue
          FROM orders o
          JOIN ${partner.table} x ON x.id = o.${partner.column}
          WHERE o.${scope.column} = ? AND o.status = ? AND o.created_at >= ? AND o.created_at < ?

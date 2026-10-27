@@ -18,9 +18,11 @@ import { MasterSubKategoriModule } from './master-sub-kategori/master-sub-katego
 import { TengkulakModule } from './tengkulak/tengkulak.module';
 import { ProductsModule } from './products/products.module';
 import { OrdersModule } from './orders/orders.module';
+import { NotificationsModule } from './notifications/notifications.module';
 import { ReportsModule } from './reports/reports.module';
 import { DashboardModule } from './dashboard/dashboard.module';
 import { PermintaanModule } from './permintaan/permintaan.module';
+import { DisputesModule } from './disputes/disputes.module';
 
 @Module({
   imports: [
@@ -49,9 +51,11 @@ import { PermintaanModule } from './permintaan/permintaan.module';
     TengkulakModule,
     ProductsModule,
     OrdersModule,
+    NotificationsModule,
     ReportsModule,
     DashboardModule,
     PermintaanModule,
+    DisputesModule,
   ],
 })
 export class AppModule implements NestModule {

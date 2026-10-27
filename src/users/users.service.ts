@@ -143,6 +143,16 @@ export class UsersService {
   async update(caller: AuthenticatedUser, userId: string, dto: UpdateUsersDto) {
     const user = await this.findTargetUser(caller, userId);
 
+    // Data tengkulak hanya diubah tengkulak sendiri (lewat profilnya), bukan oleh dapur.
+    if (
+      !caller.roles.includes(UserRole.ADMIN) &&
+      roleNamesOf(user).includes(UserRole.TENGKULAK)
+    ) {
+      throw new ForbiddenException(
+        'Data tengkulak hanya bisa diubah oleh tengkulak itu sendiri',
+      );
+    }
+
     if (dto.kitchenIds !== undefined && !caller.roles.includes(UserRole.ADMIN)) {
       throw new ForbiddenException(
         'Hanya Superadmin yang dapat mengubah penugasan dapur',

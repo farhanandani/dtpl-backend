@@ -6,10 +6,14 @@ import { PermintaanService } from './permintaan.service';
 import { PenawaranService } from './penawaran.service';
 import { PermintaanController } from './permintaan.controller';
 import { PenawaranController } from './penawaran.controller';
+import { NotificationsModule } from '@App/notifications/notifications.module';
 
 // Open tender: permintaan kebutuhan dapur (SCM#37) dan penawaran tengkulak (SCM#38).
 @Module({
-  imports: [MikroOrmModule.forFeature([Permintaan, Penawaran])],
+  imports: [
+    MikroOrmModule.forFeature([Permintaan, Penawaran]),
+    NotificationsModule,
+  ],
   controllers: [PermintaanController, PenawaranController],
   providers: [PermintaanService, PenawaranService],
 })

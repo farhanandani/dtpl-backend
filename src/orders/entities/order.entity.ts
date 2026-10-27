@@ -29,6 +29,8 @@ export const Order = defineEntity({
     receivedQuantity: p.integer().nullable(),
     receiptCondition: p.enum(() => ReceiptCondition).nullable(),
     receiptNote: p.text().nullable(),
+    // Akumulasi koreksi nilai dari sengketa. Nilai akhir = totalPrice - correctionAmount.
+    correctionAmount: p.decimal('number').precision(15).scale(2).default(0),
     createdBy: () =>
       p.manyToOne(User).nullable().deleteRule('set null').ref(),
     // Diisi kalau pesanan terbentuk dari penawaran terpilih atas permintaan dapur (SCM#38).

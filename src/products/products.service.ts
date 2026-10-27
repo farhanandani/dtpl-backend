@@ -10,6 +10,7 @@ import { Product } from './entities/product.entity';
 import { StockMovement } from './entities/stock-movement.entity';
 import { recordStockMovement } from './stock-movement.util';
 import { availableStock } from './available-stock.util';
+import { isLowStock } from './low-stock.util';
 import {
   AddStockDto,
   CatalogQueryDto,
@@ -41,9 +42,6 @@ const LOW_STOCK_FILTER = {
   lowStockThreshold: { $ne: null },
   [raw((alias) => `${alias}.stock < ${alias}.low_stock_threshold`)]: [],
 };
-
-const isLowStock = (product: Product) =>
-  product.lowStockThreshold != null && product.stock < product.lowStockThreshold;
 
 @Injectable()
 export class ProductsService {
