@@ -18,6 +18,7 @@ import { MasterSubKategoriModule } from './master-sub-kategori/master-sub-katego
 import { TengkulakModule } from './tengkulak/tengkulak.module';
 import { ProductsModule } from './products/products.module';
 import { OrdersModule } from './orders/orders.module';
+import { ReportsModule } from './reports/reports.module';
 import { DashboardModule } from './dashboard/dashboard.module';
 
 @Module({
@@ -47,6 +48,7 @@ import { DashboardModule } from './dashboard/dashboard.module';
     TengkulakModule,
     ProductsModule,
     OrdersModule,
+    ReportsModule,
     DashboardModule,
   ],
 })
