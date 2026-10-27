@@ -4,12 +4,15 @@ import {
   OmitType,
   PartialType,
 } from '@nestjs/swagger';
+import { Transform } from 'class-transformer';
 import {
   IsBoolean,
   IsEmail,
+  IsIn,
   IsNotEmpty,
   IsOptional,
   IsString,
+  IsUUID,
   Matches,
   MaxLength,
 } from 'class-validator';
@@ -72,14 +75,47 @@ export class UpdateTengkulakDto extends PartialType(
   OmitType(CreateTengkulakDto, ['createAccount'] as const),
 ) {}
 
-export class ListTengkulakDto extends PaginationDto {
-  @ApiPropertyOptional({ description: 'Cocokkan nama tengkulak' })
+// dapur_saya: hanya tengkulak yang terhubung ke dapur pemanggil. semua: semua tengkulak di PanenHub.
+// Superadmin selalu melihat semua tengkulak, scope diabaikan.
+export const TENGKULAK_SCOPES = ['dapur_saya', 'semua'] as const;
+export type TengkulakScope = (typeof TENGKULAK_SCOPES)[number];
+
+export const TENGKULAK_SORTS = ['terbaru', 'nama'] as const;
+export type TengkulakSort = (typeof TENGKULAK_SORTS)[number];
+
+export class SearchTengkulakDto extends PaginationDto {
+  @ApiPropertyOptional({
+    description:
+      'Cocokkan nama, jenis usaha, alamat, kode pos, nomor HP, area operasional, atau nama produk yang tampil di katalog',
+  })
   @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
   @IsString()
+  @MaxLength(100, { message: 'Kata kunci maksimal 100 karakter' })
   search?: string;
 
   @ApiPropertyOptional({ description: 'Cocokkan area operasional' })
   @IsOptional()
   @IsString()
   area?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Hanya tengkulak yang punya produk di katalog dengan kategori ini',
+  })
+  @IsOptional()
+  @IsUUID('all', { message: 'Kategori tidak valid' })
+  masterKategoriId?: string;
+
+  @ApiPropertyOptional({ enum: TENGKULAK_SCOPES, default: 'dapur_saya' })
+  @IsOptional()
+  @IsIn(TENGKULAK_SCOPES, { message: 'Cakupan harus dapur_saya atau semua' })
+  scope: TengkulakScope = 'dapur_saya';
+
+  @ApiPropertyOptional({ enum: TENGKULAK_SORTS, default: 'terbaru' })
+  @IsOptional()
+  @IsIn(TENGKULAK_SORTS, { message: 'Urutan harus terbaru atau nama' })
+  sort: TengkulakSort = 'terbaru';
 }

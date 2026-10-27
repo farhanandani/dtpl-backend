@@ -1,0 +1,12 @@
+overrides:
+  '@nestjs/common': $@nestjs/common
+
+allowBuilds:
+  # native addon, needs node-gyp postinstall
+  bcrypt: true
+  # downloads/links its platform binary on install
+  esbuild: true
+  # native binding for eslint-import-resolver
+  unrs-resolver: true
+  # telemetry-only postinstall, nothing to build
+  '@scarf/scarf': false

@@ -8,7 +8,7 @@ import { EntityManager, FilterQuery } from '@mikro-orm/core';
 import { Tengkulak } from './entities/tengkulak.entity';
 import {
   CreateTengkulakDto,
-  ListTengkulakDto,
+  SearchTengkulakDto,
   UpdateTengkulakDto,
 } from './dto/create-tengkulak.dto';
 import { Product } from '@App/products/entities/product.entity';
@@ -36,25 +36,44 @@ export class TengkulakService {
     return (await requireCallerKitchen(this.em, caller.userId)).id;
   }
 
-  async findAll(caller: AuthenticatedUser, dto: ListTengkulakDto) {
+  // Dapur: bawaan hanya tengkulak yang terhubung ke dapur pemanggil; scope=semua mencari di semua tengkulak,
+  // sama seperti katalog yang menampilkan produk dari semua tengkulak.
+  async findAll(caller: AuthenticatedUser, dto: SearchTengkulakDto) {
     const { page, limit } = dto;
     const viewerKitchenId = await this.viewerKitchenId(caller);
 
     const where: FilterQuery<Tengkulak> = {};
-    if (viewerKitchenId) {
+    if (viewerKitchenId && dto.scope === 'dapur_saya') {
       where.kitchens = viewerKitchenId;
     }
     if (dto.search) {
-      where.name = { $like: `%${dto.search}%` };
+      const pattern = `%${dto.search}%`;
+      where.$or = [
+        { name: { $like: pattern } },
+        { businessType: { $like: pattern } },
+        { address: { $like: pattern } },
+        { postalCode: { $like: pattern } },
+        { phone: { $like: pattern } },
+        { operationalArea: { $like: pattern } },
+        { id: { $in: await this.findSellerIds({ name: { $like: pattern } }) } },
+      ];
     }
     if (dto.area) {
       where.operationalArea = { $like: `%${dto.area}%` };
+    }
+    if (dto.masterKategoriId) {
+      where.id = {
+        $in: await this.findSellerIds({ kategori: dto.masterKategoriId }),
+      };
     }
 
     const [items, total] = await this.em.findAndCount(Tengkulak, where, {
       populate: ['kitchens', 'user'],
       populateWhere: 'all',
-      orderBy: { createdAt: 'desc' },
+      orderBy:
+        dto.sort === 'nama'
+          ? { name: 'asc', createdAt: 'desc' }
+          : { createdAt: 'desc' },
       limit,
       offset: (page - 1) * limit,
     });
@@ -95,6 +114,16 @@ export class TengkulakService {
       }
     }
     return [...areas.values()].sort((a, b) => a.localeCompare(b, 'id'));
+  }
+
+  // Tengkulak yang punya produk tampil di katalog sesuai filter. Produk yang disembunyikan tidak ikut dicari.
+  private async findSellerIds(filter: FilterQuery<Product>): Promise<string[]> {
+    const products = await this.em.find(
+      Product,
+      { $and: [{ isVisible: true }, filter] },
+      { fields: ['tengkulak'] },
+    );
+    return [...new Set(products.map((p) => p.tengkulak.id))];
   }
 
   // Cari di semua dapur, supaya tengkulak yang sudah terdaftar cukup dihubungkan, bukan dibuat ulang.
@@ -226,6 +255,10 @@ export class TengkulakService {
       isVisible: true,
     });
 
+    const linkedToMyKitchen = tengkulak.kitchens
+      .getItems()
+      .some((k) => k.id === viewerKitchenId);
+
     return {
       id: tengkulak.id,
       name: tengkulak.name,
@@ -238,6 +271,8 @@ export class TengkulakService {
       hasAccount: tengkulak.user != null,
       // null = tidak punya akun login.
       accountStatus: tengkulak.user?.getEntity().status ?? null,
+      // false = belum terhubung ke dapur pemanggil (bisa dihubungkan lewat link-kitchen).
+      linkedToMyKitchen,
       kitchens: tengkulak.kitchens
         .getItems()
         .filter((k) => viewerKitchenId === null || k.id === viewerKitchenId)

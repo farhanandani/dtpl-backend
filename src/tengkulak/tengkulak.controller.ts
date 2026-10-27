@@ -15,8 +15,8 @@ import { ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { TengkulakService } from './tengkulak.service';
 import {
   CreateTengkulakDto,
-  ListTengkulakDto,
   LookupTengkulakDto,
+  SearchTengkulakDto,
   UpdateTengkulakDto,
 } from './dto/create-tengkulak.dto';
 import { JwtAuthGuard } from '@App/auth/guards/jwt-auth.guard';
@@ -36,11 +36,11 @@ export class TengkulakController {
   @Roles(UserRole.ADMIN, UserRole.AKUNTAN_DAPUR, UserRole.KEPALA_DAPUR)
   @ApiOperation({
     summary:
-      'Daftar tengkulak. Superadmin: semua tengkulak & semua dapurnya. Dapur: yang terhubung ke dapur pemanggil.',
+      'Daftar & pencarian tengkulak. Superadmin: semua tengkulak & semua dapurnya. Dapur: bawaan yang terhubung ke dapur pemanggil, scope=semua untuk semua tengkulak.',
   })
   findAll(
     @CurrentUser() caller: AuthenticatedUser,
-    @Query() dto: ListTengkulakDto,
+    @Query() dto: SearchTengkulakDto,
   ) {
     return this.tengkulakService.findAll(caller, dto);
   }
