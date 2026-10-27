@@ -6,6 +6,7 @@ import {
   HttpStatus,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Query,
   UseGuards,
@@ -14,14 +15,15 @@ import { ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { TengkulakService } from './tengkulak.service';
 import {
   CreateTengkulakDto,
+  ListTengkulakDto,
   LookupTengkulakDto,
+  UpdateTengkulakDto,
 } from './dto/create-tengkulak.dto';
 import { JwtAuthGuard } from '@App/auth/guards/jwt-auth.guard';
 import { RolesGuard } from '@App/common/guards/roles.guard';
 import { Roles } from '@App/common/decorators/roles.decorator';
 import { CurrentUser } from '@App/common/decorators/current-user.decorator';
 import type { AuthenticatedUser } from '@App/common/decorators/current-user.decorator';
-import { PaginationDto } from '@App/common/dto/pagination.dto';
 import { UserRole } from '@App/enum/role.enum';
 
 @ApiBearerAuth()
@@ -31,13 +33,23 @@ export class TengkulakController {
   constructor(private readonly tengkulakService: TengkulakService) {}
 
   @Get()
-  @Roles(UserRole.AKUNTAN_DAPUR, UserRole.KEPALA_DAPUR)
-  @ApiOperation({ summary: 'Tengkulak yang terhubung ke dapur pemanggil' })
+  @Roles(UserRole.ADMIN, UserRole.AKUNTAN_DAPUR, UserRole.KEPALA_DAPUR)
+  @ApiOperation({
+    summary:
+      'Daftar tengkulak. Superadmin: semua tengkulak & semua dapurnya. Dapur: yang terhubung ke dapur pemanggil.',
+  })
   findAll(
     @CurrentUser() caller: AuthenticatedUser,
-    @Query() dto: PaginationDto,
+    @Query() dto: ListTengkulakDto,
   ) {
     return this.tengkulakService.findAll(caller, dto);
+  }
+
+  @Get('areas')
+  @Roles(UserRole.ADMIN, UserRole.AKUNTAN_DAPUR, UserRole.KEPALA_DAPUR)
+  @ApiOperation({ summary: 'Daftar area operasional unik, untuk pilihan filter' })
+  findAreas(@CurrentUser() caller: AuthenticatedUser) {
+    return this.tengkulakService.findAreas(caller);
   }
 
   @Get('lookup')
@@ -58,6 +70,17 @@ export class TengkulakController {
     @Body() dto: CreateTengkulakDto,
   ) {
     return this.tengkulakService.create(caller, dto);
+  }
+
+  @Patch(':tengkulakId')
+  @Roles(UserRole.AKUNTAN_DAPUR)
+  @ApiOperation({ summary: 'Ubah data tengkulak yang terhubung ke dapur pemanggil' })
+  update(
+    @CurrentUser() caller: AuthenticatedUser,
+    @Param('tengkulakId', ParseUUIDPipe) tengkulakId: string,
+    @Body() dto: UpdateTengkulakDto,
+  ) {
+    return this.tengkulakService.update(caller, tengkulakId, dto);
   }
 
   @Post(':tengkulakId/link-kitchen')

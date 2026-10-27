@@ -4,15 +4,18 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { EntityManager } from '@mikro-orm/core';
+import { EntityManager, FilterQuery } from '@mikro-orm/core';
 import { Tengkulak } from './entities/tengkulak.entity';
-import { CreateTengkulakDto } from './dto/create-tengkulak.dto';
+import {
+  CreateTengkulakDto,
+  ListTengkulakDto,
+  UpdateTengkulakDto,
+} from './dto/create-tengkulak.dto';
 import { Product } from '@App/products/entities/product.entity';
 import { User } from '@App/users/entities/user.entity';
 import { UsersService } from '@App/users/users.service';
 import { UserRole } from '@App/enum/role.enum';
 import type { AuthenticatedUser } from '@App/common/decorators/current-user.decorator';
-import { PaginationDto } from '@App/common/dto/pagination.dto';
 import { requireCallerKitchen } from '@App/common/utils/kitchen-scope.util';
 import { EmailService } from '@App/email/email.service';
 
@@ -24,23 +27,42 @@ export class TengkulakService {
     private readonly emailService: EmailService,
   ) {}
 
-  // Hanya tengkulak yang terhubung ke dapur pemanggil.
-  async findAll(caller: AuthenticatedUser, { page, limit }: PaginationDto) {
-    const kitchen = await requireCallerKitchen(this.em, caller.userId);
-    const [items, total] = await this.em.findAndCount(
-      Tengkulak,
-      { kitchens: kitchen.id },
-      {
-        populate: ['kitchens'],
-        populateWhere: 'all',
-        orderBy: { createdAt: 'desc' },
-        limit,
-        offset: (page - 1) * limit,
-      },
-    );
+  // Superadmin melihat semua tengkulak; Akuntan/Kepala Dapur hanya yang terhubung ke dapurnya.
+  // null = Superadmin.
+  private async viewerKitchenId(caller: AuthenticatedUser): Promise<string | null> {
+    if (caller.roles.includes(UserRole.ADMIN)) {
+      return null;
+    }
+    return (await requireCallerKitchen(this.em, caller.userId)).id;
+  }
+
+  async findAll(caller: AuthenticatedUser, dto: ListTengkulakDto) {
+    const { page, limit } = dto;
+    const viewerKitchenId = await this.viewerKitchenId(caller);
+
+    const where: FilterQuery<Tengkulak> = {};
+    if (viewerKitchenId) {
+      where.kitchens = viewerKitchenId;
+    }
+    if (dto.search) {
+      where.name = { $like: `%${dto.search}%` };
+    }
+    if (dto.area) {
+      where.operationalArea = { $like: `%${dto.area}%` };
+    }
+
+    const [items, total] = await this.em.findAndCount(Tengkulak, where, {
+      populate: ['kitchens', 'user'],
+      populateWhere: 'all',
+      orderBy: { createdAt: 'desc' },
+      limit,
+      offset: (page - 1) * limit,
+    });
 
     return {
-      items: await Promise.all(items.map((t) => this.serialize(t, kitchen.id))),
+      items: await Promise.all(
+        items.map((t) => this.serialize(t, viewerKitchenId)),
+      ),
       meta: {
         total,
         page,
@@ -50,13 +72,38 @@ export class TengkulakService {
     };
   }
 
+  // Daftar area unik dari tengkulak yang terlihat pemanggil, untuk pilihan filter.
+  async findAreas(caller: AuthenticatedUser): Promise<string[]> {
+    const viewerKitchenId = await this.viewerKitchenId(caller);
+    const rows = await this.em.find(
+      Tengkulak,
+      {
+        operationalArea: { $ne: null },
+        ...(viewerKitchenId ? { kitchens: viewerKitchenId } : {}),
+      },
+      { fields: ['operationalArea'] },
+    );
+
+    // "Bogor, Depok" dipecah jadi dua area; huruf besar/kecil dianggap sama.
+    const areas = new Map<string, string>();
+    for (const row of rows) {
+      for (const area of (row.operationalArea ?? '').split(',')) {
+        const name = area.trim();
+        if (name && !areas.has(name.toLowerCase())) {
+          areas.set(name.toLowerCase(), name);
+        }
+      }
+    }
+    return [...areas.values()].sort((a, b) => a.localeCompare(b, 'id'));
+  }
+
   // Cari di semua dapur, supaya tengkulak yang sudah terdaftar cukup dihubungkan, bukan dibuat ulang.
   async lookupByPhone(caller: AuthenticatedUser, phone: string) {
     const kitchen = await requireCallerKitchen(this.em, caller.userId);
     const tengkulak = await this.em.findOne(
       Tengkulak,
       { phone },
-      { populate: ['kitchens'] },
+      { populate: ['kitchens', 'user'] },
     );
     return tengkulak ? this.serialize(tengkulak, kitchen.id) : null;
   }
@@ -94,6 +141,7 @@ export class TengkulakService {
       postalCode: dto.postalCode,
       address: dto.address,
       email: dto.email ?? null,
+      operationalArea: dto.operationalArea?.trim() || null,
       user,
     });
     tengkulak.kitchens.add(kitchen);
@@ -111,7 +159,7 @@ export class TengkulakService {
     const tengkulak = await this.em.findOne(
       Tengkulak,
       { id: tengkulakId },
-      { populate: ['kitchens'] },
+      { populate: ['kitchens', 'user'] },
     );
     if (!tengkulak) {
       throw new NotFoundException('Tengkulak tidak ditemukan');
@@ -124,9 +172,55 @@ export class TengkulakService {
     return this.serialize(tengkulak, kitchen.id);
   }
 
-  // Butuh `kitchens` sudah di-populate.
-  // Dapur lain tempat tengkulak terdaftar tidak ditampilkan ke dapur pemanggil.
-  private async serialize(tengkulak: Tengkulak, viewerKitchenId: string) {
+  // Hanya tengkulak yang terhubung ke dapur pemanggil. Tengkulak dapur lain dijawab 404.
+  async update(caller: AuthenticatedUser, tengkulakId: string, dto: UpdateTengkulakDto) {
+    const kitchen = await requireCallerKitchen(this.em, caller.userId);
+    const tengkulak = await this.em.findOne(
+      Tengkulak,
+      { id: tengkulakId, kitchens: kitchen.id },
+      { populate: ['kitchens', 'user'], populateWhere: 'all' },
+    );
+    if (!tengkulak) {
+      throw new NotFoundException('Tengkulak tidak ditemukan');
+    }
+
+    if (dto.phone !== undefined && dto.phone !== tengkulak.phone) {
+      const existing = await this.em.findOne(Tengkulak, { phone: dto.phone });
+      if (existing && existing.id !== tengkulak.id) {
+        throw new ConflictException('Nomor HP sudah dipakai tengkulak lain');
+      }
+      tengkulak.phone = dto.phone;
+    }
+
+    // Nama & email akun login ikut sinkron dengan profilnya.
+    const user = tengkulak.user?.getEntity() ?? null;
+    if (dto.email !== undefined && dto.email !== tengkulak.email) {
+      if (user) {
+        await this.usersService.ensureEmailAvailable(dto.email, user.id);
+        user.email = dto.email;
+      }
+      tengkulak.email = dto.email;
+    }
+    if (dto.name !== undefined) {
+      tengkulak.name = dto.name;
+      if (user) {
+        user.name = dto.name;
+      }
+    }
+    if (dto.businessType !== undefined) tengkulak.businessType = dto.businessType;
+    if (dto.postalCode !== undefined) tengkulak.postalCode = dto.postalCode;
+    if (dto.address !== undefined) tengkulak.address = dto.address;
+    if (dto.operationalArea !== undefined) {
+      tengkulak.operationalArea = dto.operationalArea.trim() || null;
+    }
+
+    await this.em.flush();
+    return this.serialize(tengkulak, kitchen.id);
+  }
+
+  // Butuh `kitchens` dan `user` sudah di-populate. Dapur lain tempat tengkulak terdaftar
+  // tidak ditampilkan ke dapur pemanggil (viewerKitchenId null = Superadmin, semua tampil).
+  private async serialize(tengkulak: Tengkulak, viewerKitchenId: string | null) {
     const catalogProductCount = await this.em.count(Product, {
       tengkulak: tengkulak.id,
       isVisible: true,
@@ -140,10 +234,13 @@ export class TengkulakService {
       address: tengkulak.address ?? '',
       postalCode: tengkulak.postalCode ?? '',
       email: tengkulak.email,
+      operationalArea: tengkulak.operationalArea,
       hasAccount: tengkulak.user != null,
+      // null = tidak punya akun login.
+      accountStatus: tengkulak.user?.getEntity().status ?? null,
       kitchens: tengkulak.kitchens
         .getItems()
-        .filter((k) => k.id === viewerKitchenId)
+        .filter((k) => viewerKitchenId === null || k.id === viewerKitchenId)
         .map((k) => ({ id: k.id, name: k.name })),
       catalogProductCount,
       createdAt: tengkulak.createdAt,

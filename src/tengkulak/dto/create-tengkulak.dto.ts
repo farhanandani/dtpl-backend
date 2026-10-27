@@ -1,4 +1,9 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  ApiProperty,
+  ApiPropertyOptional,
+  OmitType,
+  PartialType,
+} from '@nestjs/swagger';
 import {
   IsBoolean,
   IsEmail,
@@ -6,7 +11,9 @@ import {
   IsOptional,
   IsString,
   Matches,
+  MaxLength,
 } from 'class-validator';
+import { PaginationDto } from '@App/common/dto/pagination.dto';
 
 export class CreateTengkulakDto {
   @ApiProperty({ example: 'Pak Slamet' })
@@ -37,6 +44,15 @@ export class CreateTengkulakDto {
   @IsEmail({}, { message: 'Format email tidak valid' })
   email?: string;
 
+  @ApiPropertyOptional({
+    example: 'Bogor, Depok',
+    description: 'Wilayah yang dilayani, pisahkan dengan koma',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(255, { message: 'Area operasional maksimal 255 karakter' })
+  operationalArea?: string;
+
   @ApiProperty({
     description: 'true: buat akun login role tengkulak + kirim email aktivasi (email wajib)',
   })
@@ -49,4 +65,21 @@ export class LookupTengkulakDto {
   @IsString()
   @IsNotEmpty()
   phone!: string;
+}
+
+// Kalau tengkulak punya akun login, nama & email akunnya ikut diubah.
+export class UpdateTengkulakDto extends PartialType(
+  OmitType(CreateTengkulakDto, ['createAccount'] as const),
+) {}
+
+export class ListTengkulakDto extends PaginationDto {
+  @ApiPropertyOptional({ description: 'Cocokkan nama tengkulak' })
+  @IsOptional()
+  @IsString()
+  search?: string;
+
+  @ApiPropertyOptional({ description: 'Cocokkan area operasional' })
+  @IsOptional()
+  @IsString()
+  area?: string;
 }
