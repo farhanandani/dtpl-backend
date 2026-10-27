@@ -7,4 +7,10 @@ export enum NotificationType {
   PESANAN_SELESAI = 'pesanan_selesai',
   STOK_HABIS = 'stok_habis',
   STOK_MENIPIS = 'stok_menipis',
+  SENGKETA_DIBUKA = 'sengketa_dibuka',
+  SENGKETA_PESAN = 'sengketa_pesan',
+  SENGKETA_USULAN = 'sengketa_usulan',
+  SENGKETA_USULAN_DITOLAK = 'sengketa_usulan_ditolak',
+  SENGKETA_ESKALASI = 'sengketa_eskalasi',
+  SENGKETA_SELESAI = 'sengketa_selesai',
 }

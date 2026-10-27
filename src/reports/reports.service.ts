@@ -93,7 +93,9 @@ export class ReportsService {
       }
 
       const product = order.product.getEntity();
-      const value = Number(order.totalPrice);
+      // Nilai akhir: sudah dikurangi koreksi dari sengketa.
+      const value =
+        Number(order.totalPrice) - Number(order.correctionAmount ?? 0);
       transactionCount += 1;
       totalQuantity += order.quantity;
       totalValue += value;

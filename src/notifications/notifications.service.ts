@@ -10,6 +10,9 @@ import { User } from '@App/users/entities/user.entity';
 import { NotificationType } from '@App/enum/notification-type.enum';
 import { OrderStatus } from '@App/enum/order-status.enum';
 import { ReceiptCondition } from '@App/enum/receipt-condition.enum';
+import { DisputeParty } from '@App/enum/dispute-party.enum';
+import { UserRole } from '@App/enum/role.enum';
+import { UserStatus } from '@App/enum/user-status.enum';
 import type { AuthenticatedUser } from '@App/common/decorators/current-user.decorator';
 
 // Status pesanan -> jenis notifikasi. Penerimanya pihak lawan dari yang melakukan aksi.
@@ -166,6 +169,38 @@ export class NotificationsService {
       type: NotificationType.STOK_MENIPIS,
       title: 'Stok produk menipis',
       message: `Stok ${ctx.product.name} tinggal ${ctx.product.stock} ${symbol} setelah pesanan ${order.orderNumber}, di bawah batas minimum ${ctx.product.lowStockThreshold} ${symbol}. Tambah stok sebelum habis.`,
+      order,
+      product: ctx.product,
+    });
+  }
+
+  // Perkembangan sengketa pesanan, untuk pihak yang disebut di `to`. Isi pesan disusun pemanggil.
+  // Sama seperti notifikasi pesanan: dipanggil di dalam transaksi, tidak flush.
+  async notifyDispute(
+    em: EntityManager,
+    order: Order,
+    to: DisputeParty[],
+    actorUserId: string,
+    content: { type: NotificationType; title: string; message: string },
+  ): Promise<void> {
+    const ctx = await this.loadOrderContext(em, order);
+    const recipients: string[] = [];
+    if (to.includes(DisputeParty.DAPUR)) {
+      recipients.push(...this.kitchenUserIds(ctx.kitchen));
+    }
+    if (to.includes(DisputeParty.TENGKULAK)) {
+      recipients.push(...this.tengkulakUserIds(ctx.tengkulak));
+    }
+    if (to.includes(DisputeParty.SUPERADMIN)) {
+      const admins = await em.find(User, {
+        roles: { name: UserRole.ADMIN },
+        status: UserStatus.AKTIF,
+      });
+      recipients.push(...admins.map((u) => u.id));
+    }
+
+    this.createFor(em, recipients, actorUserId, {
+      ...content,
       order,
       product: ctx.product,
     });

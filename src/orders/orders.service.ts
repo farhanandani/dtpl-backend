@@ -127,7 +127,7 @@ export class OrdersService {
       await this.em
         .getConnection()
         .execute(
-          `SELECT status, COUNT(*) AS count, COALESCE(SUM(total_price), 0) AS total FROM orders WHERE ${scope.column} = ? GROUP BY status`,
+          `SELECT status, COUNT(*) AS count, COALESCE(SUM(total_price - correction_amount), 0) AS total FROM orders WHERE ${scope.column} = ? GROUP BY status`,
           [scope.id],
         );
     const counts = Object.fromEntries(
@@ -496,6 +496,12 @@ export class OrdersService {
       quantity: order.quantity,
       unitPrice: order.unitPrice,
       totalPrice: order.totalPrice,
+      // Koreksi dari sengketa; nilai akhir yang dihitung di laporan dan dashboard.
+      correctionAmount: order.correctionAmount,
+      finalPrice:
+        Math.round(
+          (Number(order.totalPrice) - Number(order.correctionAmount)) * 100,
+        ) / 100,
       deliveryDate:
         deliveryDate instanceof Date
           ? deliveryDate.toISOString().slice(0, 10)
