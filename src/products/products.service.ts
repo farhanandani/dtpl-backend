@@ -5,16 +5,11 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import {
-  EntityManager,
-  FilterQuery,
-  LockMode,
-  raw,
-  ref,
-} from '@mikro-orm/core';
+import { EntityManager, FilterQuery, LockMode, raw, ref } from '@mikro-orm/core';
 import { Product } from './entities/product.entity';
 import { StockMovement } from './entities/stock-movement.entity';
 import { recordStockMovement } from './stock-movement.util';
+import { availableStock } from './available-stock.util';
 import {
   AddStockDto,
   CatalogQueryDto,
@@ -34,6 +29,7 @@ import { PaginationDto } from '@App/common/dto/pagination.dto';
 import { requireCallerKitchen } from '@App/common/utils/kitchen-scope.util';
 import { getOrCreateTengkulakProfile } from '@App/common/utils/tengkulak-profile.util';
 import { StorageService } from '@App/storage/storage.service';
+import { Order } from '@App/orders/entities/order.entity';
 
 const PHOTO_MIME_TYPES = ['image/jpeg', 'image/png'];
 const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
@@ -105,6 +101,12 @@ export class ProductsService {
       const kitchen = await requireCallerKitchen(this.em, caller.userId);
       where.tengkulak = { kitchens: kitchen.id };
     }
+    if (dto.inStock) {
+      where.$and = [
+        { stock: { $gt: 0 } },
+        { $or: [{ catalogStock: null }, { catalogStock: { $gt: 0 } }] },
+      ];
+    }
 
     const [items, total] = await this.em.findAndCount(Product, where, {
       populate: PRODUCT_POPULATE,
@@ -113,7 +115,20 @@ export class ProductsService {
       limit: dto.limit,
       offset: (dto.page - 1) * dto.limit,
     });
-    return this.toPage(items, total, dto.page, dto.limit);
+    return this.toPage(items, total, dto.page, dto.limit, 'catalog');
+  }
+
+  // Detail untuk dapur; produk yang disembunyikan dianggap tidak ada.
+  async findCatalogProduct(productId: string) {
+    const product = await this.em.findOne(
+      Product,
+      { id: productId, isVisible: true },
+      { populate: PRODUCT_POPULATE },
+    );
+    if (!product) {
+      throw new NotFoundException('Produk tidak ditemukan di katalog');
+    }
+    return this.serialize(product, 'catalog');
   }
 
   async create(caller: AuthenticatedUser, dto: CreateProductDto) {
@@ -190,6 +205,12 @@ export class ProductsService {
       if (!newSatuan) {
         throw new NotFoundException('Satuan tidak ditemukan');
       }
+      // Pesanan lama menampilkan satuan dari produk, jadi satuan dikunci begitu produk pernah dipesan.
+      if ((await this.em.count(Order, { product: product.id })) > 0) {
+        throw new BadRequestException(
+          'Satuan tidak dapat diubah karena produk sudah pernah dipesan',
+        );
+      }
       satuan = newSatuan;
       product.satuan = ref(newSatuan);
       // Ganti satuan: konversi gram lama tidak berlaku lagi, harus diisi ulang.
@@ -208,6 +229,10 @@ export class ProductsService {
     }
     if (dto.price !== undefined) {
       product.price = dto.price;
+    }
+    // null = matikan peringatan stok menipis.
+    if (dto.lowStockThreshold !== undefined) {
+      product.lowStockThreshold = dto.lowStockThreshold ?? null;
     }
     if (dto.isVisible !== undefined) {
       product.isVisible = dto.isVisible;
@@ -267,6 +292,36 @@ export class ProductsService {
     const product = await this.findOwnedProduct(caller, productId);
     product.lowStockThreshold = lowStockThreshold;
     await this.em.flush();
+    return this.serialize(product);
+  }
+
+  async setCatalogStock(
+    caller: AuthenticatedUser,
+    productId: string,
+    catalogStock: number | null,
+  ) {
+    await this.findOwnedProduct(caller, productId);
+
+    // Dikunci supaya cek terhadap stok tidak didahului pesanan yang masuk bersamaan.
+    await this.em.transactional(async (em) => {
+      const locked = await em.findOneOrFail(
+        Product,
+        { id: productId },
+        { lockMode: LockMode.PESSIMISTIC_WRITE },
+      );
+      if (catalogStock !== null && catalogStock > locked.stock) {
+        throw new BadRequestException(
+          `Jumlah di katalog tidak boleh melebihi stok (${locked.stock})`,
+        );
+      }
+      locked.catalogStock = catalogStock;
+    });
+
+    const product = await this.em.findOneOrFail(
+      Product,
+      { id: productId },
+      { populate: PRODUCT_POPULATE, refresh: true },
+    );
     return this.serialize(product);
   }
 
@@ -379,9 +434,15 @@ export class ProductsService {
     return gramPerUnit;
   }
 
-  private async toPage(items: Product[], total: number, page: number, limit: number) {
+  private async toPage(
+    items: Product[],
+    total: number,
+    page: number,
+    limit: number,
+    view: 'owner' | 'catalog' = 'owner',
+  ) {
     return {
-      items: await Promise.all(items.map((p) => this.serialize(p))),
+      items: await Promise.all(items.map((p) => this.serialize(p, view))),
       meta: {
         total,
         page,
@@ -392,7 +453,18 @@ export class ProductsService {
   }
 
   // Butuh kategori, satuan, tengkulak, photos sudah di-populate.
-  private async serialize(product: Product) {
+  // Dapur (catalog) hanya melihat jumlah yang ditawarkan sebagai stok, bukan isi gudang tengkulak.
+  private async serialize(product: Product, view: 'owner' | 'catalog' = 'owner') {
+    const inventory =
+      view === 'owner'
+        ? {
+            stock: product.stock,
+            catalogStock: product.catalogStock,
+            availableStock: availableStock(product),
+            lowStockThreshold: product.lowStockThreshold,
+            isLowStock: isLowStock(product),
+          }
+        : { stock: availableStock(product) };
     const kategori = product.kategori.getEntity();
     const satuan = product.satuan.getEntity();
     const tengkulak = product.tengkulak.getEntity();
@@ -410,9 +482,7 @@ export class ProductsService {
       masterSatuanType: satuan.type,
       gramPerUnit: product.gramPerUnit,
       price: product.price,
-      stock: product.stock,
-      lowStockThreshold: product.lowStockThreshold,
-      isLowStock: isLowStock(product),
+      ...inventory,
       isVisible: product.isVisible,
       photos: await this.photoUrls(product.photos.getItems()),
       tengkulakId: tengkulak.id,

@@ -11,7 +11,9 @@ import {
   UniqueConstraintViolationException,
 } from '@mikro-orm/core';
 import { Order } from './entities/order.entity';
+import { OrderStatusLog } from './entities/order-status-log.entity';
 import {
+  CompleteOrderDto,
   CreateOrderDto,
   OrderView,
   OrdersQueryDto,
@@ -22,11 +24,13 @@ import { Product } from '@App/products/entities/product.entity';
 import { Tengkulak } from '@App/tengkulak/entities/tengkulak.entity';
 import { User } from '@App/users/entities/user.entity';
 import { OrderStatus } from '@App/enum/order-status.enum';
+import { ReceiptCondition } from '@App/enum/receipt-condition.enum';
 import { UserRole } from '@App/enum/role.enum';
 import type { AuthenticatedUser } from '@App/common/decorators/current-user.decorator';
 import { requireCallerKitchen } from '@App/common/utils/kitchen-scope.util';
 import { getOrCreateTengkulakProfile } from '@App/common/utils/tengkulak-profile.util';
 import { recordStockMovement } from '@App/products/stock-movement.util';
+import { availableStock } from '@App/products/available-stock.util';
 import { StockMovementType } from '@App/enum/stock-movement-type.enum';
 
 const ORDER_POPULATE = ['kitchen', 'tengkulak', 'product', 'product.satuan'] as const;
@@ -180,6 +184,9 @@ export class OrdersService {
           { lockMode: LockMode.PESSIMISTIC_WRITE },
         );
         product.stock += order.quantity;
+        if (product.catalogStock != null) {
+          product.catalogStock += order.quantity;
+        }
         recordStockMovement(em, product, {
           type: StockMovementType.PESANAN_DITOLAK,
           quantity: order.quantity,
@@ -199,11 +206,34 @@ export class OrdersService {
     });
   }
 
-  complete(caller: AuthenticatedUser, orderId: string) {
+  complete(caller: AuthenticatedUser, orderId: string, dto: CompleteOrderDto) {
     return this.transition(caller, orderId, {
       by: 'dapur',
       from: OrderStatus.DIKIRIM,
       to: OrderStatus.SELESAI,
+      apply: async (order) => {
+        if (dto.receivedQuantity > order.quantity) {
+          throw new BadRequestException(
+            `Jumlah diterima tidak boleh melebihi jumlah pesanan (${order.quantity})`,
+          );
+        }
+        if (
+          dto.receivedQuantity !== order.quantity &&
+          dto.condition === ReceiptCondition.SESUAI
+        ) {
+          throw new BadRequestException(
+            'Jumlah diterima berbeda dari pesanan, tandai sebagai tidak sesuai',
+          );
+        }
+        order.receivedQuantity = dto.receivedQuantity;
+        order.receiptCondition = dto.condition;
+        order.receiptNote = dto.note || null;
+      },
+      logNote: (order) =>
+        `Diterima ${order.receivedQuantity} dari ${order.quantity}, ` +
+        (order.receiptCondition === ReceiptCondition.SESUAI
+          ? 'sesuai'
+          : `tidak sesuai: ${order.receiptNote}`),
     });
   }
 
@@ -225,13 +255,18 @@ export class OrdersService {
     if (!product.isVisible) {
       throw new BadRequestException('Produk sedang tidak tersedia di katalog');
     }
-    if (dto.quantity > product.stock) {
+    // Yang boleh dipesan dibatasi jumlah di katalog, kalau tengkulak mengaturnya.
+    const available = availableStock(product);
+    if (dto.quantity > available) {
       throw new BadRequestException(
-        `Stok tidak mencukupi. Sisa stok: ${product.stock}`,
+        `Stok tidak mencukupi. Sisa stok: ${available}`,
       );
     }
 
     product.stock -= dto.quantity;
+    if (product.catalogStock != null) {
+      product.catalogStock -= dto.quantity;
+    }
 
     const kitchen = await em.findOneOrFail(Kitchen, { id: kitchenId });
     const order = em.create(Order, {
@@ -248,6 +283,7 @@ export class OrdersService {
       createdBy: em.getReference(User, caller.userId),
     });
     em.persist(order);
+    this.logStatus(em, order, caller.userId);
     recordStockMovement(em, product, {
       type: StockMovementType.PESANAN,
       quantity: -dto.quantity,
@@ -258,6 +294,54 @@ export class OrdersService {
     await em.flush();
 
     return order.id;
+  }
+
+  // Dapur pemilik dan tengkulak penyedia saja yang boleh melihat.
+  async findOne(caller: AuthenticatedUser, orderId: string) {
+    const order = await this.findOrderOrFail(orderId);
+    const isDapur =
+      caller.roles.includes(UserRole.AKUNTAN_DAPUR) ||
+      caller.roles.includes(UserRole.KEPALA_DAPUR);
+    if (isDapur) {
+      const kitchen = await requireCallerKitchen(this.em, caller.userId);
+      if (order.kitchen.id !== kitchen.id) {
+        throw new NotFoundException('Pesanan tidak ditemukan');
+      }
+    } else if (order.tengkulak.getEntity().user?.id !== caller.userId) {
+      throw new NotFoundException('Pesanan tidak ditemukan');
+    }
+
+    const logs = await this.em.find(
+      OrderStatusLog,
+      { order: order.id },
+      { populate: ['changedBy'], orderBy: { changedAt: 'asc' } },
+    );
+    return {
+      ...this.serialize(order),
+      timeline: logs.map((log) => ({
+        status: log.status,
+        note: log.note,
+        changedAt: log.changedAt,
+        changedByName: log.changedBy?.getEntity().name ?? null,
+      })),
+    };
+  }
+
+  // Tidak flush; ikut transaksi perubahan status.
+  private logStatus(
+    em: EntityManager,
+    order: Order,
+    changedById: string,
+    note?: string | null,
+  ) {
+    em.persist(
+      em.create(OrderStatusLog, {
+        order,
+        status: order.status,
+        note: note ?? null,
+        changedBy: em.getReference(User, changedById),
+      }),
+    );
   }
 
   // Format PO-YYMM-NNN, urut per bulan.
@@ -282,6 +366,8 @@ export class OrdersService {
       from: OrderStatus;
       to: OrderStatus;
       apply?: (order: Order, em: EntityManager) => Promise<void>;
+      // Keterangan di riwayat status; bawaan: alasan penolakan.
+      logNote?: (order: Order) => string;
     },
   ) {
     await this.em.transactional(async (em) => {
@@ -305,6 +391,12 @@ export class OrdersService {
 
       order.status = options.to;
       await options.apply?.(order, em);
+      this.logStatus(
+        em,
+        order,
+        caller.userId,
+        options.logNote?.(order) ?? order.rejectionReason,
+      );
     });
 
     return this.serialize(await this.findOrderOrFail(orderId));
@@ -373,6 +465,9 @@ export class OrdersService {
           : String(deliveryDate),
       note: order.note,
       rejectionReason: order.rejectionReason,
+      receivedQuantity: order.receivedQuantity ?? null,
+      receiptCondition: order.receiptCondition ?? null,
+      receiptNote: order.receiptNote ?? null,
       createdAt: order.createdAt,
       updatedAt: order.updatedAt,
     };
