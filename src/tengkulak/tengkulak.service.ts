@@ -4,15 +4,17 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { EntityManager } from '@mikro-orm/core';
+import { EntityManager, FilterQuery } from '@mikro-orm/core';
 import { Tengkulak } from './entities/tengkulak.entity';
-import { CreateTengkulakDto } from './dto/create-tengkulak.dto';
+import {
+  CreateTengkulakDto,
+  SearchTengkulakDto,
+} from './dto/create-tengkulak.dto';
 import { Product } from '@App/products/entities/product.entity';
 import { User } from '@App/users/entities/user.entity';
 import { UsersService } from '@App/users/users.service';
 import { UserRole } from '@App/enum/role.enum';
 import type { AuthenticatedUser } from '@App/common/decorators/current-user.decorator';
-import { PaginationDto } from '@App/common/dto/pagination.dto';
 import { requireCallerKitchen } from '@App/common/utils/kitchen-scope.util';
 import { EmailService } from '@App/email/email.service';
 
@@ -24,20 +26,43 @@ export class TengkulakService {
     private readonly emailService: EmailService,
   ) {}
 
-  // Hanya tengkulak yang terhubung ke dapur pemanggil.
-  async findAll(caller: AuthenticatedUser, { page, limit }: PaginationDto) {
+  // Bawaan hanya tengkulak yang terhubung ke dapur pemanggil; scope=semua mencari di semua tengkulak,
+  // sama seperti katalog yang menampilkan produk dari semua tengkulak.
+  async findAll(caller: AuthenticatedUser, dto: SearchTengkulakDto) {
+    const { page, limit } = dto;
     const kitchen = await requireCallerKitchen(this.em, caller.userId);
-    const [items, total] = await this.em.findAndCount(
-      Tengkulak,
-      { kitchens: kitchen.id },
-      {
-        populate: ['kitchens'],
-        populateWhere: 'all',
-        orderBy: { createdAt: 'desc' },
-        limit,
-        offset: (page - 1) * limit,
-      },
-    );
+
+    const where: FilterQuery<Tengkulak> = {};
+    if (dto.scope === 'dapur_saya') {
+      where.kitchens = kitchen.id;
+    }
+    if (dto.search) {
+      const pattern = `%${dto.search}%`;
+      where.$or = [
+        { name: { $like: pattern } },
+        { businessType: { $like: pattern } },
+        { address: { $like: pattern } },
+        { postalCode: { $like: pattern } },
+        { phone: { $like: pattern } },
+        { id: { $in: await this.findSellerIds({ name: { $like: pattern } }) } },
+      ];
+    }
+    if (dto.masterKategoriId) {
+      where.id = {
+        $in: await this.findSellerIds({ kategori: dto.masterKategoriId }),
+      };
+    }
+
+    const [items, total] = await this.em.findAndCount(Tengkulak, where, {
+      populate: ['kitchens'],
+      populateWhere: 'all',
+      orderBy:
+        dto.sort === 'nama'
+          ? { name: 'asc', createdAt: 'desc' }
+          : { createdAt: 'desc' },
+      limit,
+      offset: (page - 1) * limit,
+    });
 
     return {
       items: await Promise.all(items.map((t) => this.serialize(t, kitchen.id))),
@@ -48,6 +73,16 @@ export class TengkulakService {
         totalPages: total === 0 ? 0 : Math.ceil(total / limit),
       },
     };
+  }
+
+  // Tengkulak yang punya produk tampil di katalog sesuai filter. Produk yang disembunyikan tidak ikut dicari.
+  private async findSellerIds(filter: FilterQuery<Product>): Promise<string[]> {
+    const products = await this.em.find(
+      Product,
+      { $and: [{ isVisible: true }, filter] },
+      { fields: ['tengkulak'] },
+    );
+    return [...new Set(products.map((p) => p.tengkulak.id))];
   }
 
   // Cari di semua dapur, supaya tengkulak yang sudah terdaftar cukup dihubungkan, bukan dibuat ulang.
@@ -132,6 +167,10 @@ export class TengkulakService {
       isVisible: true,
     });
 
+    const linkedToMyKitchen = tengkulak.kitchens
+      .getItems()
+      .some((k) => k.id === viewerKitchenId);
+
     return {
       id: tengkulak.id,
       name: tengkulak.name,
@@ -141,6 +180,8 @@ export class TengkulakService {
       postalCode: tengkulak.postalCode ?? '',
       email: tengkulak.email,
       hasAccount: tengkulak.user != null,
+      // false = belum terhubung ke dapur pemanggil (bisa dihubungkan lewat link-kitchen).
+      linkedToMyKitchen,
       kitchens: tengkulak.kitchens
         .getItems()
         .filter((k) => k.id === viewerKitchenId)
