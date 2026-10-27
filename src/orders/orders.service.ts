@@ -22,6 +22,7 @@ import type { AuthenticatedUser } from '@App/common/decorators/current-user.deco
 import { PaginationDto } from '@App/common/dto/pagination.dto';
 import { requireCallerKitchen } from '@App/common/utils/kitchen-scope.util';
 import { getOrCreateTengkulakProfile } from '@App/common/utils/tengkulak-profile.util';
+import { NotificationsService } from '@App/notifications/notifications.service';
 
 const ORDER_POPULATE = ['kitchen', 'tengkulak', 'product', 'product.satuan'] as const;
 const ORDER_NUMBER_ATTEMPTS = 3;
@@ -43,7 +44,10 @@ function todayInJakarta(): string {
 
 @Injectable()
 export class OrdersService {
-  constructor(private readonly em: EntityManager) {}
+  constructor(
+    private readonly em: EntityManager,
+    private readonly notificationsService: NotificationsService,
+  ) {}
 
   // Dapur melihat pesanan dapurnya, tengkulak melihat pesanan masuk untuknya. Terbaru dulu.
   async findAll(caller: AuthenticatedUser, { page, limit }: PaginationDto) {
@@ -186,6 +190,20 @@ export class OrdersService {
       createdBy: em.getReference(User, caller.userId),
     });
     em.persist(order);
+
+    // Notifikasi dibuat di transaksi yang sama: kalau pesanan gagal dibuat, notifikasinya ikut batal.
+    await this.notificationsService.notifyOrderStatus(
+      em,
+      order,
+      caller.userId,
+    );
+    if (product.stock === 0) {
+      await this.notificationsService.notifyStockEmpty(
+        em,
+        order,
+        caller.userId,
+      );
+    }
     await em.flush();
 
     return order.id;
@@ -236,6 +254,11 @@ export class OrdersService {
 
       order.status = options.to;
       await options.apply?.(order, em);
+      await this.notificationsService.notifyOrderStatus(
+        em,
+        order,
+        caller.userId,
+      );
     });
 
     return this.serialize(await this.findOrderOrFail(orderId));
