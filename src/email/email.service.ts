@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as nodemailer from 'nodemailer';
 import { activationEmailTemplate } from './templates/activation.template';
+import { linkRequestEmailTemplate } from './templates/link-request.template';
 
 @Injectable()
 export class EmailService {
@@ -51,6 +52,26 @@ export class EmailService {
       );
     } catch (error) {
       this.logger.error(`Gagal mengirim email aktivasi ke ${to}: ${error}`);
+    }
+  }
+
+  // Permintaan sudah tersimpan dan tampil di aplikasi, jadi kegagalan kirim cukup di-log.
+  async sendLinkRequest(
+    to: string,
+    name: string,
+    kitchen: { name: string; address: string },
+    requesterName: string,
+  ): Promise<void> {
+    const requestsUrl = `${this.configService.get<string>('frontendUrl')}/permintaan-dapur`;
+    try {
+      await this.sendMail(
+        to,
+        `Permintaan terhubung dari ${kitchen.name}`,
+        `Halo ${name}, ${requesterName} dari ${kitchen.name} ingin menjadikan kamu pemasok dapurnya. Buka ${requestsUrl} untuk menerima atau menolak.`,
+        linkRequestEmailTemplate(name, kitchen.name, kitchen.address, requesterName, requestsUrl),
+      );
+    } catch (error) {
+      this.logger.error(`Gagal mengirim email permintaan hubung ke ${to}: ${error}`);
     }
   }
 }

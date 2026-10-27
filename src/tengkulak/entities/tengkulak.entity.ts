@@ -17,6 +17,8 @@ export const Tengkulak = defineEntity({
     address: p.string().nullable(),
     postalCode: p.string().nullable(),
     email: p.string().nullable(),
+    // Wilayah yang dilayani, teks bebas dipisah koma, mis. "Bogor, Depok".
+    operationalArea: p.string().nullable(),
     user: () =>
       p.oneToOne(User).owner().nullable().deleteRule('set null').ref(),
     kitchens: () =>

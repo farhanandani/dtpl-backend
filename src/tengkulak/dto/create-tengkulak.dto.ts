@@ -1,4 +1,9 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  ApiProperty,
+  ApiPropertyOptional,
+  OmitType,
+  PartialType,
+} from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 import {
   IsBoolean,
@@ -42,6 +47,15 @@ export class CreateTengkulakDto {
   @IsEmail({}, { message: 'Format email tidak valid' })
   email?: string;
 
+  @ApiPropertyOptional({
+    example: 'Bogor, Depok',
+    description: 'Wilayah yang dilayani, pisahkan dengan koma',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(255, { message: 'Area operasional maksimal 255 karakter' })
+  operationalArea?: string;
+
   @ApiProperty({
     description: 'true: buat akun login role tengkulak + kirim email aktivasi (email wajib)',
   })
@@ -56,7 +70,13 @@ export class LookupTengkulakDto {
   phone!: string;
 }
 
+// Dipakai tengkulak untuk mengubah profilnya sendiri. Nama & email akun login ikut diubah.
+export class UpdateTengkulakDto extends PartialType(
+  OmitType(CreateTengkulakDto, ['createAccount'] as const),
+) {}
+
 // dapur_saya: hanya tengkulak yang terhubung ke dapur pemanggil. semua: semua tengkulak di PanenHub.
+// Superadmin selalu melihat semua tengkulak, scope diabaikan.
 export const TENGKULAK_SCOPES = ['dapur_saya', 'semua'] as const;
 export type TengkulakScope = (typeof TENGKULAK_SCOPES)[number];
 
@@ -66,7 +86,7 @@ export type TengkulakSort = (typeof TENGKULAK_SORTS)[number];
 export class SearchTengkulakDto extends PaginationDto {
   @ApiPropertyOptional({
     description:
-      'Cocokkan nama, jenis usaha, alamat, kode pos, nomor HP, atau nama produk yang tampil di katalog',
+      'Cocokkan nama, jenis usaha, alamat, kode pos, nomor HP, area operasional, atau nama produk yang tampil di katalog',
   })
   @IsOptional()
   @Transform(({ value }: { value: unknown }) =>
@@ -75,6 +95,11 @@ export class SearchTengkulakDto extends PaginationDto {
   @IsString()
   @MaxLength(100, { message: 'Kata kunci maksimal 100 karakter' })
   search?: string;
+
+  @ApiPropertyOptional({ description: 'Cocokkan area operasional' })
+  @IsOptional()
+  @IsString()
+  area?: string;
 
   @ApiPropertyOptional({
     description:
