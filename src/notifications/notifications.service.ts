@@ -9,6 +9,7 @@ import { Tengkulak } from '@App/tengkulak/entities/tengkulak.entity';
 import { User } from '@App/users/entities/user.entity';
 import { NotificationType } from '@App/enum/notification-type.enum';
 import { OrderStatus } from '@App/enum/order-status.enum';
+import { ReceiptCondition } from '@App/enum/receipt-condition.enum';
 import type { AuthenticatedUser } from '@App/common/decorators/current-user.decorator';
 
 // Status pesanan -> jenis notifikasi. Penerimanya pihak lawan dari yang melakukan aksi.
@@ -153,6 +154,23 @@ export class NotificationsService {
     });
   }
 
+  // Stok turun melewati batas minimum karena pesanan: peringatan dini sebelum benar-benar habis.
+  async notifyStockLow(
+    em: EntityManager,
+    order: Order,
+    actorUserId: string,
+  ): Promise<void> {
+    const ctx = await this.loadOrderContext(em, order);
+    const symbol = ctx.product.satuan.getEntity().symbol;
+    this.createFor(em, this.tengkulakUserIds(ctx.tengkulak), actorUserId, {
+      type: NotificationType.STOK_MENIPIS,
+      title: 'Stok produk menipis',
+      message: `Stok ${ctx.product.name} tinggal ${ctx.product.stock} ${symbol} setelah pesanan ${order.orderNumber}, di bawah batas minimum ${ctx.product.lowStockThreshold} ${symbol}. Tambah stok sebelum habis.`,
+      order,
+      product: ctx.product,
+    });
+  }
+
   private createFor(
     em: EntityManager,
     recipientIds: string[],
@@ -249,7 +267,10 @@ export class NotificationsService {
       case NotificationType.PESANAN_SELESAI:
         return {
           title: 'Pesanan selesai',
-          message: `${kitchen.name} mengonfirmasi pesanan ${no} (${item}) sudah diterima.`,
+          message:
+            order.receiptCondition === ReceiptCondition.TIDAK_SESUAI
+              ? `${kitchen.name} menerima pesanan ${no} (${item}) dengan catatan tidak sesuai: diterima ${order.receivedQuantity} dari ${order.quantity}.${order.receiptNote ? ` Catatan: ${order.receiptNote}` : ''}`
+              : `${kitchen.name} mengonfirmasi pesanan ${no} (${item}) sudah diterima sesuai pesanan.`,
         };
       default:
         return {

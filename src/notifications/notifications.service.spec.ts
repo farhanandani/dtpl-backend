@@ -5,6 +5,7 @@ import { NotificationsService } from './notifications.service';
 import { OrderStatus } from '@App/enum/order-status.enum';
 import { NotificationType } from '@App/enum/notification-type.enum';
 import { UserRole } from '@App/enum/role.enum';
+import { ReceiptCondition } from '@App/enum/receipt-condition.enum';
 
 const KEPALA_ID = 'kepala-1';
 const AKUNTAN_ID = 'akuntan-1';
@@ -30,6 +31,8 @@ function makeOrderFixtures(
   const product = {
     id: 'product-1',
     name: 'Beras',
+    stock: 4,
+    lowStockThreshold: 5 as number | null,
     satuan: { getEntity: () => ({ symbol: 'kg' }) },
   };
   const order = {
@@ -39,6 +42,9 @@ function makeOrderFixtures(
     quantity: 30,
     deliveryDate: '2026-10-30',
     rejectionReason: null as string | null,
+    receivedQuantity: null as number | null,
+    receiptCondition: null as ReceiptCondition | null,
+    receiptNote: null as string | null,
     kitchen: { id: kitchen.id },
     tengkulak: { id: tengkulak.id },
     product: { id: product.id },
@@ -146,6 +152,34 @@ describe('NotificationsService', () => {
       expect(created).toHaveLength(0);
     });
 
+    it('pesanan selesai sesuai dikirim ke tengkulak', async () => {
+      const fx = makeOrderFixtures();
+      fx.order.status = OrderStatus.SELESAI;
+      fx.order.receivedQuantity = 30;
+      fx.order.receiptCondition = ReceiptCondition.SESUAI;
+      const { em, created } = makeTxEm(fx);
+
+      await service.notifyOrderStatus(em, fx.order as any, KEPALA_ID);
+
+      expect(created).toHaveLength(1);
+      expect(created[0].recipient).toEqual({ id: TENGKULAK_USER_ID });
+      expect(created[0].message).toContain('sudah diterima sesuai pesanan');
+    });
+
+    it('pesanan selesai tidak sesuai menyertakan jumlah dan catatan', async () => {
+      const fx = makeOrderFixtures();
+      fx.order.status = OrderStatus.SELESAI;
+      fx.order.receivedQuantity = 25;
+      fx.order.receiptCondition = ReceiptCondition.TIDAK_SESUAI;
+      fx.order.receiptNote = '5 kg busuk';
+      const { em, created } = makeTxEm(fx);
+
+      await service.notifyOrderStatus(em, fx.order as any, KEPALA_ID);
+
+      expect(created[0].message).toContain('diterima 25 dari 30');
+      expect(created[0].message).toContain('Catatan: 5 kg busuk');
+    });
+
     it('tengkulak tanpa akun login tidak dibuatkan notifikasi', async () => {
       const fx = makeOrderFixtures({ tengkulakUser: null });
       const { em, created } = makeTxEm(fx);
@@ -165,6 +199,19 @@ describe('NotificationsService', () => {
     expect(created).toHaveLength(1);
     expect(created[0].type).toBe(NotificationType.STOK_HABIS);
     expect(created[0].recipient).toEqual({ id: TENGKULAK_USER_ID });
+  });
+
+  it('notifyStockLow menyebut sisa stok dan batas minimum', async () => {
+    const fx = makeOrderFixtures();
+    const { em, created } = makeTxEm(fx);
+
+    await service.notifyStockLow(em, fx.order as any, AKUNTAN_ID);
+
+    expect(created).toHaveLength(1);
+    expect(created[0].type).toBe(NotificationType.STOK_MENIPIS);
+    expect(created[0].recipient).toEqual({ id: TENGKULAK_USER_ID });
+    expect(created[0].message).toContain('tinggal 4 kg');
+    expect(created[0].message).toContain('batas minimum 5 kg');
   });
 
   describe('markAsRead', () => {

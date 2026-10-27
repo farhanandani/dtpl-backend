@@ -32,6 +32,7 @@ import { getOrCreateTengkulakProfile } from '@App/common/utils/tengkulak-profile
 import { NotificationsService } from '@App/notifications/notifications.service';
 import { recordStockMovement } from '@App/products/stock-movement.util';
 import { availableStock } from '@App/products/available-stock.util';
+import { isLowStock } from '@App/products/low-stock.util';
 import { StockMovementType } from '@App/enum/stock-movement-type.enum';
 
 const ORDER_POPULATE = ['kitchen', 'tengkulak', 'product', 'product.satuan'] as const;
@@ -302,8 +303,21 @@ export class OrdersService {
       order,
       caller.userId,
     );
+    // Peringatan stok hanya saat batasnya baru terlewati, bukan di setiap pesanan berikutnya.
     if (product.stock === 0) {
       await this.notificationsService.notifyStockEmpty(
+        em,
+        order,
+        caller.userId,
+      );
+    } else if (
+      isLowStock(product) &&
+      !isLowStock({
+        stock: product.stock + dto.quantity,
+        lowStockThreshold: product.lowStockThreshold,
+      })
+    ) {
+      await this.notificationsService.notifyStockLow(
         em,
         order,
         caller.userId,

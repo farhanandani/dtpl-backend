@@ -6,4 +6,5 @@ export enum NotificationType {
   PESANAN_DIKIRIM = 'pesanan_dikirim',
   PESANAN_SELESAI = 'pesanan_selesai',
   STOK_HABIS = 'stok_habis',
+  STOK_MENIPIS = 'stok_menipis',
 }
