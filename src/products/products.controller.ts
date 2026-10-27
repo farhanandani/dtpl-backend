@@ -17,7 +17,11 @@ import {
   AddStockDto,
   CatalogQueryDto,
   CreateProductDto,
+  MyProductsQueryDto,
+  SetCatalogStockDto,
+  SetLowStockThresholdDto,
   SetVisibilityDto,
+  UpdateProductDto,
 } from './dto/product.dto';
 import { JwtAuthGuard } from '@App/auth/guards/jwt-auth.guard';
 import { RolesGuard } from '@App/common/guards/roles.guard';
@@ -35,12 +39,37 @@ export class ProductsController {
   constructor(private readonly productsService: ProductsService) {}
 
   @Get('mine')
-  @ApiOperation({ summary: 'Produk milik tengkulak yang login' })
+  @ApiOperation({
+    summary:
+      'Produk milik tengkulak yang login, plus ringkasan jumlah produk stok menipis/habis',
+  })
   findMine(
     @CurrentUser() caller: AuthenticatedUser,
-    @Query() dto: PaginationDto,
+    @Query() dto: MyProductsQueryDto,
   ) {
     return this.productsService.findMine(caller, dto);
+  }
+
+  @Get(':productId')
+  @ApiOperation({ summary: 'Detail produk milik tengkulak yang login' })
+  findOne(
+    @CurrentUser() caller: AuthenticatedUser,
+    @Param('productId', ParseUUIDPipe) productId: string,
+  ) {
+    return this.productsService.findOne(caller, productId);
+  }
+
+  @Patch(':productId')
+  @ApiOperation({
+    summary: 'Ubah produk (stok lewat POST /:productId/stock)',
+    description: 'photoFileIds menggantikan semua foto, urutan = urutan tampil',
+  })
+  update(
+    @CurrentUser() caller: AuthenticatedUser,
+    @Param('productId', ParseUUIDPipe) productId: string,
+    @Body() dto: UpdateProductDto,
+  ) {
+    return this.productsService.update(caller, productId, dto);
   }
 
   @Post()
@@ -64,13 +93,47 @@ export class ProductsController {
 
   @Post(':productId/stock')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Tambah stok produk' })
+  @ApiOperation({ summary: 'Catat penambahan stok dari hasil panen' })
   addStock(
     @CurrentUser() caller: AuthenticatedUser,
     @Param('productId', ParseUUIDPipe) productId: string,
     @Body() dto: AddStockDto,
   ) {
     return this.productsService.addStock(caller, productId, dto);
+  }
+
+  @Patch(':productId/low-stock-threshold')
+  @ApiOperation({ summary: 'Atur batas stok minimum (null = matikan peringatan)' })
+  setLowStockThreshold(
+    @CurrentUser() caller: AuthenticatedUser,
+    @Param('productId', ParseUUIDPipe) productId: string,
+    @Body() dto: SetLowStockThresholdDto,
+  ) {
+    return this.productsService.setLowStockThreshold(
+      caller,
+      productId,
+      dto.lowStockThreshold,
+    );
+  }
+
+  @Patch(':productId/catalog-stock')
+  @ApiOperation({ summary: 'Atur jumlah yang ditawarkan di katalog (maks. stok, null = seluruh stok)' })
+  setCatalogStock(
+    @CurrentUser() caller: AuthenticatedUser,
+    @Param('productId', ParseUUIDPipe) productId: string,
+    @Body() dto: SetCatalogStockDto,
+  ) {
+    return this.productsService.setCatalogStock(caller, productId, dto.catalogStock);
+  }
+
+  @Get(':productId/stock-history')
+  @ApiOperation({ summary: 'Riwayat perubahan stok satu produk (terbaru dulu)' })
+  findStockHistory(
+    @CurrentUser() caller: AuthenticatedUser,
+    @Param('productId', ParseUUIDPipe) productId: string,
+    @Query() dto: PaginationDto,
+  ) {
+    return this.productsService.findStockHistory(caller, productId, dto);
   }
 }
 
@@ -88,5 +151,11 @@ export class CatalogController {
     @Query() dto: CatalogQueryDto,
   ) {
     return this.productsService.findCatalog(caller, dto);
+  }
+
+  @Get(':productId')
+  @ApiOperation({ summary: 'Detail produk di katalog (hanya yang tampil)' })
+  findOne(@Param('productId', ParseUUIDPipe) productId: string) {
+    return this.productsService.findCatalogProduct(productId);
   }
 }

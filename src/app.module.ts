@@ -19,6 +19,8 @@ import { TengkulakModule } from './tengkulak/tengkulak.module';
 import { ProductsModule } from './products/products.module';
 import { OrdersModule } from './orders/orders.module';
 import { NotificationsModule } from './notifications/notifications.module';
+import { ReportsModule } from './reports/reports.module';
+import { DashboardModule } from './dashboard/dashboard.module';
 
 @Module({
   imports: [
@@ -48,6 +50,8 @@ import { NotificationsModule } from './notifications/notifications.module';
     ProductsModule,
     OrdersModule,
     NotificationsModule,
+    ReportsModule,
+    DashboardModule,
   ],
 })
 export class AppModule implements NestModule {

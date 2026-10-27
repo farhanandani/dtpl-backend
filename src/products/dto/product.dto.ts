@@ -1,4 +1,9 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  ApiProperty,
+  ApiPropertyOptional,
+  OmitType,
+  PartialType,
+} from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -11,7 +16,9 @@ import {
   IsPositive,
   IsString,
   IsUUID,
+  MaxLength,
   Min,
+  ValidateIf,
 } from 'class-validator';
 import { PaginationDto } from '@App/common/dto/pagination.dto';
 
@@ -55,6 +62,15 @@ export class CreateProductDto {
   @IsString()
   description?: string;
 
+  @ApiPropertyOptional({
+    example: 20,
+    description: 'Batas stok minimum. Peringatan muncul kalau stok di bawah angka ini.',
+  })
+  @IsOptional()
+  @IsInt({ message: 'Batas stok minimum harus bilangan bulat' })
+  @Min(0, { message: 'Batas stok minimum tidak boleh negatif' })
+  lowStockThreshold?: number;
+
   @ApiProperty({ example: true })
   @IsBoolean()
   isVisible!: boolean;
@@ -69,6 +85,12 @@ export class CreateProductDto {
   photoFileIds!: string[];
 }
 
+// Stok tidak diubah lewat sini, pakai POST /products/:id/stock.
+// photoFileIds (kalau dikirim) menggantikan seluruh foto, urutannya dipakai apa adanya.
+export class UpdateProductDto extends PartialType(
+  OmitType(CreateProductDto, ['stock'] as const),
+) {}
+
 export class SetVisibilityDto {
   @ApiProperty({ example: true })
   @IsBoolean()
@@ -80,6 +102,44 @@ export class AddStockDto {
   @IsInt()
   @IsPositive({ message: 'Jumlah stok harus lebih dari 0' })
   quantity!: number;
+
+  @ApiPropertyOptional({ example: 'Panen kebun blok A' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(255, { message: 'Catatan maksimal 255 karakter' })
+  note?: string;
+}
+
+export class SetLowStockThresholdDto {
+  @ApiProperty({
+    example: 20,
+    nullable: true,
+    description: 'Batas stok minimum. null = matikan peringatan.',
+  })
+  @ValidateIf((dto: SetLowStockThresholdDto) => dto.lowStockThreshold !== null)
+  @IsInt({ message: 'Batas stok minimum harus bilangan bulat' })
+  @Min(0, { message: 'Batas stok minimum tidak boleh negatif' })
+  lowStockThreshold!: number | null;
+}
+
+export class SetCatalogStockDto {
+  @ApiProperty({
+    example: 50,
+    nullable: true,
+    description: 'Jumlah yang ditawarkan di katalog, maks. stok. null = seluruh stok ditawarkan.',
+  })
+  @ValidateIf((dto: SetCatalogStockDto) => dto.catalogStock !== null)
+  @IsInt({ message: 'Jumlah di katalog harus bilangan bulat' })
+  @Min(0, { message: 'Jumlah di katalog tidak boleh negatif' })
+  catalogStock!: number | null;
+}
+
+export class MyProductsQueryDto extends PaginationDto {
+  @ApiPropertyOptional({ description: 'true: hanya produk yang stoknya di bawah batas minimum' })
+  @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true')
+  @IsBoolean()
+  lowStock?: boolean;
 }
 
 export class CatalogQueryDto extends PaginationDto {
@@ -98,4 +158,10 @@ export class CatalogQueryDto extends PaginationDto {
   @Transform(({ value }) => value === true || value === 'true')
   @IsBoolean()
   onlyMyKitchen?: boolean;
+
+  @ApiPropertyOptional({ description: 'true: hanya produk yang masih bisa dipesan (stok tersedia > 0)' })
+  @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true')
+  @IsBoolean()
+  inStock?: boolean;
 }

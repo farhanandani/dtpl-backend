@@ -11,6 +11,7 @@ import { User } from './entities/user.entity';
 import { CreateUsersDto } from './dto/create-user.dto';
 import { UpdateUsersDto } from './dto/update-user.dto';
 import { ListUsersDto } from './dto/list-users.dto';
+import { UpdateUserStatusDto } from './dto/update-user-status.dto';
 import { primaryRoleOf, roleNamesOf, serializeUser } from './user.serializer';
 import { Role } from '@App/roles/entities/role.entity';
 import { Kitchen } from '@App/kitchen/entities/kitchen.entity';
@@ -31,6 +32,13 @@ import {
 import { EmailService } from '@App/email/email.service';
 
 const ACTIVATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+// null = Superadmin, semua dapur terlihat.
+function visibleKitchens(kitchens: KitchenRef[], viewerKitchenId: string | null) {
+  return viewerKitchenId === null
+    ? kitchens
+    : kitchens.filter((k) => k.id === viewerKitchenId);
+}
 
 @Injectable()
 export class UsersService {
@@ -58,8 +66,10 @@ export class UsersService {
   async findAll(caller: AuthenticatedUser, dto: ListUsersDto) {
     const where: FilterQuery<User> = {};
 
+    let viewerKitchenId: string | null = null;
     if (!caller.roles.includes(UserRole.ADMIN)) {
       const kitchen = await requireCallerKitchen(this.em, caller.userId);
+      viewerKitchenId = kitchen.id;
       where.id = { $in: await this.findUserIdsInKitchen(kitchen) };
     }
     if (dto.search) {
@@ -68,6 +78,9 @@ export class UsersService {
     }
     if (dto.role) {
       where.roles = { name: dto.role };
+    }
+    if (dto.status) {
+      where.status = dto.status;
     }
 
     const [users, total] = await this.em.findAndCount(User, where, {
@@ -83,7 +96,12 @@ export class UsersService {
     );
 
     return {
-      items: users.map((u) => serializeUser(u, kitchens.get(u.id) ?? [])),
+      items: users.map((u) =>
+        serializeUser(
+          u,
+          visibleKitchens(kitchens.get(u.id) ?? [], viewerKitchenId),
+        ),
+      ),
       meta: {
         total,
         page: dto.page,
@@ -116,7 +134,10 @@ export class UsersService {
     await this.em.flush();
 
     await this.emailService.sendActivation(user.email, user.name, activationToken);
-    return serializeUser(user, await findKitchensForUser(this.em, user.id));
+    return serializeUser(
+      user,
+      await this.kitchensVisibleTo(caller, user.id),
+    );
   }
 
   async update(caller: AuthenticatedUser, userId: string, dto: UpdateUsersDto) {
@@ -155,7 +176,20 @@ export class UsersService {
     }
 
     await this.em.flush();
-    return serializeUser(user, await findKitchensForUser(this.em, user.id));
+    return serializeUser(
+      user,
+      await this.kitchensVisibleTo(caller, user.id),
+    );
+  }
+
+  // Superadmin melihat semua dapur akun; Akuntan/Kepala Dapur hanya dapurnya sendiri.
+  private async kitchensVisibleTo(caller: AuthenticatedUser, userId: string) {
+    const kitchens = await findKitchensForUser(this.em, userId);
+    if (caller.roles.includes(UserRole.ADMIN)) {
+      return kitchens;
+    }
+    const own = await requireCallerKitchen(this.em, caller.userId);
+    return visibleKitchens(kitchens, own.id);
   }
 
   async remove(caller: AuthenticatedUser, userId: string) {
@@ -180,6 +214,35 @@ export class UsersService {
     await this.em.remove(user).flush();
 
     return `Success delete user ${user.name}`;
+  }
+
+  // Hanya Superadmin (dibatasi di controller).
+  async updateStatus(caller: AuthenticatedUser, userId: string, dto: UpdateUserStatusDto) {
+    if (userId === caller.userId) {
+      throw new BadRequestException('Anda tidak dapat mengubah status akun sendiri');
+    }
+
+    const user = await this.findById(userId);
+    if (!user) {
+      throw new NotFoundException('User tidak ditemukan');
+    }
+    if (user.status === UserStatus.MENUNGGU_AKTIVASI) {
+      throw new BadRequestException(
+        'Akun ini belum diaktifkan pemiliknya. Kirim ulang link aktivasi bila perlu.',
+      );
+    }
+
+    if (user.status !== dto.status) {
+      user.status = dto.status;
+      if (dto.status === UserStatus.NONAKTIF) {
+        // Sesi yang sedang berjalan langsung diputus.
+        user.refreshTokenHash = null;
+        user.tokenVersion += 1;
+      }
+      await this.em.flush();
+    }
+
+    return serializeUser(user, await findKitchensForUser(this.em, user.id));
   }
 
   async resendActivation(caller: AuthenticatedUser, userId: string) {

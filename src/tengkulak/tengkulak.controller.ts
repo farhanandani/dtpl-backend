@@ -15,13 +15,13 @@ import { TengkulakService } from './tengkulak.service';
 import {
   CreateTengkulakDto,
   LookupTengkulakDto,
+  SearchTengkulakDto,
 } from './dto/create-tengkulak.dto';
 import { JwtAuthGuard } from '@App/auth/guards/jwt-auth.guard';
 import { RolesGuard } from '@App/common/guards/roles.guard';
 import { Roles } from '@App/common/decorators/roles.decorator';
 import { CurrentUser } from '@App/common/decorators/current-user.decorator';
 import type { AuthenticatedUser } from '@App/common/decorators/current-user.decorator';
-import { PaginationDto } from '@App/common/dto/pagination.dto';
 import { UserRole } from '@App/enum/role.enum';
 
 @ApiBearerAuth()
@@ -32,10 +32,13 @@ export class TengkulakController {
 
   @Get()
   @Roles(UserRole.AKUNTAN_DAPUR, UserRole.KEPALA_DAPUR)
-  @ApiOperation({ summary: 'Tengkulak yang terhubung ke dapur pemanggil' })
+  @ApiOperation({
+    summary:
+      'Daftar & pencarian tengkulak: bawaan yang terhubung ke dapur pemanggil, scope=semua untuk semua tengkulak',
+  })
   findAll(
     @CurrentUser() caller: AuthenticatedUser,
-    @Query() dto: PaginationDto,
+    @Query() dto: SearchTengkulakDto,
   ) {
     return this.tengkulakService.findAll(caller, dto);
   }
@@ -43,8 +46,11 @@ export class TengkulakController {
   @Get('lookup')
   @Roles(UserRole.AKUNTAN_DAPUR)
   @ApiOperation({ summary: 'Cari tengkulak by nomor HP di semua dapur (null kalau belum ada)' })
-  lookup(@Query() dto: LookupTengkulakDto) {
-    return this.tengkulakService.lookupByPhone(dto.phone);
+  lookup(
+    @CurrentUser() caller: AuthenticatedUser,
+    @Query() dto: LookupTengkulakDto,
+  ) {
+    return this.tengkulakService.lookupByPhone(caller, dto.phone);
   }
 
   @Post()

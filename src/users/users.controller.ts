@@ -17,6 +17,7 @@ import { UsersService } from './users.service';
 import { CreateUsersDto } from './dto/create-user.dto';
 import { UpdateUsersDto } from './dto/update-user.dto';
 import { ListUsersDto } from './dto/list-users.dto';
+import { UpdateUserStatusDto } from './dto/update-user-status.dto';
 import { JwtAuthGuard } from '@App/auth/guards/jwt-auth.guard';
 import { RolesGuard } from '@App/common/guards/roles.guard';
 import { Roles } from '@App/common/decorators/roles.decorator';
@@ -64,6 +65,20 @@ export class UsersController {
     @Body() dto: UpdateUsersDto,
   ) {
     return this.usersService.update(caller, userId, dto);
+  }
+
+  @Patch(':userId/status')
+  @Roles(UserRole.ADMIN)
+  @ApiOperation({
+    summary:
+      'Aktifkan / nonaktifkan akun. Akun nonaktif tidak bisa login dan sesinya langsung diputus.',
+  })
+  updateStatus(
+    @CurrentUser() caller: AuthenticatedUser,
+    @Param('userId', ParseUUIDPipe) userId: string,
+    @Body() dto: UpdateUserStatusDto,
+  ) {
+    return this.usersService.updateStatus(caller, userId, dto);
   }
 
   @Delete(':userId')
