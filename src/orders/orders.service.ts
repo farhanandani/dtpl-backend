@@ -31,6 +31,7 @@ import { requireCallerKitchen } from '@App/common/utils/kitchen-scope.util';
 import { getOrCreateTengkulakProfile } from '@App/common/utils/tengkulak-profile.util';
 import { NotificationsService } from '@App/notifications/notifications.service';
 import { recordStockMovement } from '@App/products/stock-movement.util';
+import { nextOrderNumber } from './order-number.util';
 import { availableStock } from '@App/products/available-stock.util';
 import { isLowStock } from '@App/products/low-stock.util';
 import { StockMovementType } from '@App/enum/stock-movement-type.enum';
@@ -182,6 +183,8 @@ export class OrdersService {
       to: OrderStatus.DITOLAK,
       apply: async (order, em) => {
         order.rejectionReason = dto.reason;
+        // Pesanan dari penawaran atas permintaan dapur tidak memotong stok, jadi tidak ada yang dikembalikan.
+        if (order.permintaan) return;
         // Stok yang dipotong saat pesanan dibuat dikembalikan.
         const product = await em.findOneOrFail(
           Product,
@@ -275,7 +278,7 @@ export class OrdersService {
 
     const kitchen = await em.findOneOrFail(Kitchen, { id: kitchenId });
     const order = em.create(Order, {
-      orderNumber: await this.nextOrderNumber(em),
+      orderNumber: await nextOrderNumber(em),
       status: OrderStatus.MENUNGGU,
       kitchen,
       tengkulak: product.tengkulak,
@@ -374,20 +377,6 @@ export class OrdersService {
         changedBy: em.getReference(User, changedById),
       }),
     );
-  }
-
-  // Format PO-YYMM-NNN, urut per bulan.
-  private async nextOrderNumber(em: EntityManager): Promise<string> {
-    const [year, month] = todayInJakarta().split('-');
-    const prefix = `PO-${year.slice(2)}${month}-`;
-
-    const last = await em.findOne(
-      Order,
-      { orderNumber: { $like: `${prefix}%` } },
-      { orderBy: { orderNumber: 'desc' } },
-    );
-    const next = last ? parseInt(last.orderNumber.slice(prefix.length), 10) + 1 : 1;
-    return `${prefix}${String(next).padStart(3, '0')}`;
   }
 
   private async transition(
@@ -507,6 +496,8 @@ export class OrdersService {
           ? deliveryDate.toISOString().slice(0, 10)
           : String(deliveryDate),
       note: order.note,
+      // Terisi kalau pesanan terbentuk dari penawaran atas permintaan dapur.
+      permintaanId: order.permintaan?.id ?? null,
       rejectionReason: order.rejectionReason,
       receivedQuantity: order.receivedQuantity ?? null,
       receiptCondition: order.receiptCondition ?? null,
