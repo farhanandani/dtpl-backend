@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { EntityManager } from '@mikro-orm/core';
 import { OrderStatus } from '@App/enum/order-status.enum';
+import { InvoiceStatus } from '@App/enum/invoice-status.enum';
+import { SetoranStatus } from '@App/enum/setoran-status.enum';
 import {
   DashboardPeriod,
   periodBuckets,
@@ -33,9 +35,11 @@ export class PendapatanService {
   async ringkasan(query: PendapatanQueryDto) {
     const period = resolvePeriod(query);
 
-    const [perDapur, perPeriode] = await Promise.all([
+    const [perDapur, perPeriode, realisasi, setoran] = await Promise.all([
       this.perDapur(period, query.kitchenId),
       this.perPeriode(period, query.kitchenId),
+      this.realisasiGateway(period, query.kitchenId),
+      this.setoranTengkulak(period, query.kitchenId),
     ]);
 
     const total = perDapur.reduce(
@@ -57,10 +61,85 @@ export class PendapatanService {
       total: {
         orderCount: total.orderCount,
         nilaiBarang: Math.round(total.nilaiBarang * 100) / 100,
+        // Biaya layanan yang DITAGIHKAN ke dapur dari pesanan selesai di periode ini.
         biayaLayanan: Math.round(total.biayaLayanan * 100) / 100,
       },
+      // Angka yang sudah TEREALISASI: hanya dari tagihan yang benar-benar lunas,
+      // jadi selalu lebih kecil atau sama dengan yang ditagihkan di atas. Dipisah
+      // karena `gateway_fee` baru terisi setelah pembayaran masuk.
+      realisasi,
+      setoranTengkulak: setoran,
       perDapur,
       perPeriode,
+    };
+  }
+
+  /**
+   * Pendapatan yang sudah benar-benar diterima, dari tagihan yang lunas.
+   *
+   * Gateway memungut biayanya sendiri (QRIS 0,7% + Rp 300), jadi `biayaLayanan`
+   * yang ditagihkan BUKAN pendapatan platform. Margin sebenarnya adalah biaya
+   * layanan dikurangi biaya gateway. Angka `gateway_fee` dan `net_amount` disimpan
+   * apa adanya dari Sumopod, tidak dihitung ulang.
+   */
+  private async realisasiGateway(period: DashboardPeriod, kitchenId?: string) {
+    const rows = await this.query<{
+      invoiceCount: Numeric;
+      biayaLayanan: Numeric;
+      biayaGateway: Numeric;
+      diterimaDariGateway: Numeric;
+    }>(
+      `SELECT COUNT(*) AS invoiceCount,
+              COALESCE(SUM(oi.fee_amount), 0) AS biayaLayanan,
+              COALESCE(SUM(oi.gateway_fee), 0) AS biayaGateway,
+              COALESCE(SUM(oi.net_amount), 0) AS diterimaDariGateway
+         FROM order_invoice oi
+         JOIN orders o ON o.id = oi.order_id
+        WHERE oi.status = ?
+          AND oi.paid_at >= ?
+          AND oi.paid_at < ?
+          ${kitchenId ? 'AND oi.kitchen_id = ?' : ''}`,
+      [
+        InvoiceStatus.LUNAS,
+        period.from,
+        period.to,
+        ...(kitchenId ? [kitchenId] : []),
+      ],
+    );
+
+    const row = rows[0];
+    const biayaLayanan = Number(row?.biayaLayanan ?? 0);
+    const biayaGateway = Number(row?.biayaGateway ?? 0);
+    return {
+      invoiceCount: Number(row?.invoiceCount ?? 0),
+      biayaLayanan,
+      biayaGateway,
+      diterimaDariGateway: Number(row?.diterimaDariGateway ?? 0),
+      // Yang benar-benar tinggal di platform setelah gateway memungut bagiannya.
+      marginPlatform: Math.round((biayaLayanan - biayaGateway) * 100) / 100,
+    };
+  }
+
+  /**
+   * Kewajiban meneruskan nilai barang ke tengkulak, dipisah antara yang masih
+   * menunggu dan yang sudah ditransfer Superadmin.
+   */
+  private async setoranTengkulak(period: DashboardPeriod, kitchenId?: string) {
+    const rows = await this.query<{ status: string; jumlah: Numeric }>(
+      `SELECT st.status, COALESCE(SUM(st.amount), 0) AS jumlah
+         FROM setoran_tengkulak st
+         JOIN order_invoice oi ON oi.id = st.invoice_id
+        WHERE st.created_at >= ?
+          AND st.created_at < ?
+          ${kitchenId ? 'AND oi.kitchen_id = ?' : ''}
+        GROUP BY st.status`,
+      [period.from, period.to, ...(kitchenId ? [kitchenId] : [])],
+    );
+
+    const perStatus = new Map(rows.map((r) => [r.status, Number(r.jumlah)]));
+    return {
+      terutang: perStatus.get(SetoranStatus.MENUNGGU) ?? 0,
+      sudahDitransfer: perStatus.get(SetoranStatus.SUDAH_DITRANSFER) ?? 0,
     };
   }
 

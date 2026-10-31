@@ -25,7 +25,9 @@ import { CurrentUser } from '@App/common/decorators/current-user.decorator';
 import type { AuthenticatedUser } from '@App/common/decorators/current-user.decorator';
 import { UserRole } from '@App/enum/role.enum';
 import { PaymentsService } from './payments.service';
+import { SetoranService } from './setoran.service';
 import { BatalkanTagihanDto, ListTagihanQueryDto } from './dto/payments.dto';
+import { ListSetoranQueryDto, TandaiTransferDto } from './dto/setoran.dto';
 
 /**
  * Endpoint webhook gateway. Sengaja TANPA JwtAuthGuard: yang memanggil adalah
@@ -108,5 +110,41 @@ export class PaymentsController {
     @Body() dto: BatalkanTagihanDto,
   ) {
     return this.paymentsService.batalkan(invoiceId, dto);
+  }
+}
+
+/**
+ * Kewajiban setoran ke tengkulak. Hanya Superadmin: transfernya dilakukan manual
+ * dari dashboard Sumopod, sistem hanya mencatat apa yang terutang dan mana yang
+ * sudah dikirim.
+ */
+@ApiBearerAuth()
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(UserRole.ADMIN)
+@Controller('payments/setoran')
+export class SetoranController {
+  constructor(private readonly setoranService: SetoranService) {}
+
+  @Get()
+  @ApiOperation({
+    summary: 'Daftar kewajiban setoran ke tengkulak (paginated)',
+    description:
+      'Menyertakan ringkasan total yang masih menunggu dan yang sudah ditransfer.',
+  })
+  findAll(@Query() query: ListSetoranQueryDto) {
+    return this.setoranService.findAll(query);
+  }
+
+  @Patch(':setoranId/tandai-transfer')
+  @ApiOperation({
+    summary: 'Tandai setoran sudah ditransfer ke tengkulak',
+    description: 'Ditolak kalau setoran sudah pernah ditandai.',
+  })
+  tandaiTransfer(
+    @CurrentUser() caller: AuthenticatedUser,
+    @Param('setoranId', ParseUUIDPipe) setoranId: string,
+    @Body() dto: TandaiTransferDto,
+  ) {
+    return this.setoranService.tandaiTransfer(caller, setoranId, dto);
   }
 }
