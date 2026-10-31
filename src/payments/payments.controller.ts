@@ -1,0 +1,112 @@
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Query,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
+import type { RawBodyRequest } from '@nestjs/common';
+import type { Request } from 'express';
+import {
+  ApiBearerAuth,
+  ApiExcludeEndpoint,
+  ApiOperation,
+} from '@nestjs/swagger';
+import { ThrottlerGuard } from '@nestjs/throttler';
+import { JwtAuthGuard } from '@App/auth/guards/jwt-auth.guard';
+import { RolesGuard } from '@App/common/guards/roles.guard';
+import { Roles } from '@App/common/decorators/roles.decorator';
+import { CurrentUser } from '@App/common/decorators/current-user.decorator';
+import type { AuthenticatedUser } from '@App/common/decorators/current-user.decorator';
+import { UserRole } from '@App/enum/role.enum';
+import { PaymentsService } from './payments.service';
+import { BatalkanTagihanDto, ListTagihanQueryDto } from './dto/payments.dto';
+
+/**
+ * Endpoint webhook gateway. Sengaja TANPA JwtAuthGuard: yang memanggil adalah
+ * Sumopod, bukan pengguna. Otentikasinya lewat tanda tangan di dalam body, dan
+ * ThrottlerGuard membatasi penyalahgunaan dari luar.
+ *
+ * Dipisah ke controller sendiri supaya tidak ada guard tingkat kelas yang perlu
+ * dikecualikan untuk satu route.
+ */
+@Controller('payments')
+export class PaymentsWebhookController {
+  constructor(private readonly paymentsService: PaymentsService) {}
+
+  @Post('webhook')
+  @UseGuards(ThrottlerGuard)
+  @ApiExcludeEndpoint()
+  webhook(@Req() req: RawBodyRequest<Request>) {
+    // Verifikasi dihitung dari byte asli: satu karakter whitespace yang diformat
+    // ulang sudah merusak tanda tangannya.
+    return this.paymentsService.tanganiWebhook(
+      req.rawBody,
+      req.headers as Record<string, string | undefined>,
+    );
+  }
+}
+
+@ApiBearerAuth()
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Controller('payments/tagihan')
+export class PaymentsController {
+  constructor(private readonly paymentsService: PaymentsService) {}
+
+  @Get()
+  @Roles(UserRole.AKUNTAN_DAPUR, UserRole.KEPALA_DAPUR, UserRole.ADMIN)
+  @ApiOperation({
+    summary: 'Daftar tagihan (paginated)',
+    description:
+      'Dapur hanya melihat tagihan dapurnya. Superadmin melihat semua dan bisa memfilter per dapur.',
+  })
+  findAll(
+    @CurrentUser() caller: AuthenticatedUser,
+    @Query() query: ListTagihanQueryDto,
+  ) {
+    return this.paymentsService.findAll(caller, query);
+  }
+
+  @Get(':invoiceId')
+  @Roles(UserRole.AKUNTAN_DAPUR, UserRole.KEPALA_DAPUR, UserRole.ADMIN)
+  @ApiOperation({ summary: 'Detail satu tagihan' })
+  findOne(
+    @CurrentUser() caller: AuthenticatedUser,
+    @Param('invoiceId', ParseUUIDPipe) invoiceId: string,
+  ) {
+    return this.paymentsService.findOne(caller, invoiceId);
+  }
+
+  @Post(':invoiceId/link')
+  @Roles(UserRole.AKUNTAN_DAPUR)
+  @ApiOperation({
+    summary: 'Terbitkan atau perbarui kode pembayaran QRIS',
+    description:
+      'Ditolak kalau tagihan masih ditahan karena sengketa, sudah lunas, sudah dibatalkan, atau bernilai 0. ' +
+      'Setelah kode diterbitkan, sengketa baru atas pesanan itu tidak bisa diajukan lagi.',
+  })
+  terbitkanLink(
+    @CurrentUser() caller: AuthenticatedUser,
+    @Param('invoiceId', ParseUUIDPipe) invoiceId: string,
+  ) {
+    return this.paymentsService.terbitkanLink(caller, invoiceId);
+  }
+
+  @Patch(':invoiceId/batal')
+  @Roles(UserRole.ADMIN)
+  @ApiOperation({
+    summary: 'Batalkan tagihan',
+    description: 'Ditolak kalau tagihan sudah lunas atau sudah dibatalkan.',
+  })
+  batalkan(
+    @Param('invoiceId', ParseUUIDPipe) invoiceId: string,
+    @Body() dto: BatalkanTagihanDto,
+  ) {
+    return this.paymentsService.batalkan(invoiceId, dto);
+  }
+}

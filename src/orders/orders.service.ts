@@ -36,6 +36,7 @@ import { nextOrderNumber } from './order-number.util';
 import { resolveBiayaLayanan } from '@App/biaya-layanan/resolve-biaya-layanan.util';
 import { buatTagihanPesanan } from '@App/payments/create-invoice.util';
 import { assertTidakAdaTunggakan } from '@App/payments/assert-no-overdue-invoice.util';
+import { OrderInvoice } from '@App/payments/entities/order-invoice.entity';
 import {
   nilaiAkhirPesanan,
   nilaiPesanan,
@@ -424,8 +425,31 @@ export class OrdersService {
       { order: order.id },
       { populate: ['changedBy'], orderBy: { changedAt: 'asc' } },
     );
+    // Notifikasi tagihan hanya punya slot relasi `order`, jadi menaut ke halaman ini.
+    // Tanpa ringkasan tagihan di sini, notifikasinya menuntun ke halaman yang tidak
+    // menyebut tagihan sama sekali. Dibaca langsung lewat em: mengimpor PaymentsModule
+    // dari OrdersModule akan membuat siklus modul.
+    const invoice = isDapur
+      ? await this.em.findOne(OrderInvoice, { order: order.id })
+      : null;
+
     return {
       ...this.serialize(order, { showFee: isDapur }),
+      ...(isDapur
+        ? {
+            tagihan: invoice
+              ? {
+                  id: invoice.id,
+                  invoiceNumber: invoice.invoiceNumber,
+                  status: invoice.status,
+                  totalAmount: Number(invoice.totalAmount),
+                  dueAt: invoice.dueAt,
+                  paymentUrl: invoice.paymentUrl ?? null,
+                  linkExpiresAt: invoice.linkExpiresAt ?? null,
+                }
+              : null,
+          }
+        : {}),
       timeline: logs.map((log) => ({
         status: log.status,
         note: log.note,
