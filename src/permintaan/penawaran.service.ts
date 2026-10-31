@@ -31,6 +31,7 @@ import { Order } from '@App/orders/entities/order.entity';
 import { OrderStatusLog } from '@App/orders/entities/order-status-log.entity';
 import { nextOrderNumber } from '@App/orders/order-number.util';
 import { resolveBiayaLayanan } from '@App/biaya-layanan/resolve-biaya-layanan.util';
+import { assertTidakAdaTunggakan } from '@App/payments/assert-no-overdue-invoice.util';
 import { Product } from '@App/products/entities/product.entity';
 import { Tengkulak } from '@App/tengkulak/entities/tengkulak.entity';
 import { User } from '@App/users/entities/user.entity';
@@ -254,6 +255,9 @@ export class PenawaranService {
             throw new NotFoundException('Permintaan tidak ditemukan');
           }
           assertAcceptingOffers(permintaan);
+          // Memilih penawaran menciptakan pesanan, jadi gerbangnya sama dengan
+          // pembuatan pesanan katalog.
+          await assertTidakAdaTunggakan(em, permintaan.kitchen.id);
 
           const offers = await em.find(Penawaran, {
             permintaan: permintaan.id,
@@ -293,7 +297,7 @@ export class PenawaranService {
             feeRule: biaya.feeRule,
             feeType: biaya.feeType,
             feeValue: biaya.feeValue,
-      feeMinimum: biaya.feeMinimum,
+            feeMinimum: biaya.feeMinimum,
           });
           em.persist(order);
           em.persist(

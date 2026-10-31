@@ -20,6 +20,7 @@ import {
 } from './dto/permintaan.dto';
 import { serializePenawaran, serializePermintaan } from './tender.serializer';
 import { resolveBiayaLayanan } from '@App/biaya-layanan/resolve-biaya-layanan.util';
+import { assertTidakAdaTunggakan } from '@App/payments/assert-no-overdue-invoice.util';
 import {
   assertTenderDates,
   dateOnly,
@@ -211,6 +212,9 @@ export class PermintaanService {
 
   async create(caller: AuthenticatedUser, dto: CreatePermintaanDto) {
     const kitchen = await requireCallerKitchen(this.em, caller.userId);
+    // Tender ikut diblokir supaya tengkulak tidak membuang tenaga menawar pada
+    // dapur yang pemilihan penawarannya pasti gagal di ujung.
+    await assertTidakAdaTunggakan(this.em, kitchen.id);
     assertTenderDates(dto.neededDate, dto.offerDeadline);
     await this.assertMastersExist(dto.masterKategoriId, dto.masterSatuanId);
 

@@ -10,6 +10,7 @@ import {
   LockMode,
   UniqueConstraintViolationException,
 } from '@mikro-orm/core';
+import { ConfigService } from '@nestjs/config';
 import { Order } from './entities/order.entity';
 import { OrderStatusLog } from './entities/order-status-log.entity';
 import {
@@ -33,8 +34,9 @@ import { NotificationsService } from '@App/notifications/notifications.service';
 import { recordStockMovement } from '@App/products/stock-movement.util';
 import { nextOrderNumber } from './order-number.util';
 import { resolveBiayaLayanan } from '@App/biaya-layanan/resolve-biaya-layanan.util';
+import { buatTagihanPesanan } from '@App/payments/create-invoice.util';
+import { assertTidakAdaTunggakan } from '@App/payments/assert-no-overdue-invoice.util';
 import {
-  hitungUlangBiayaLayanan,
   nilaiAkhirPesanan,
   nilaiPesanan,
   terapkanBiayaLayanan,
@@ -85,7 +87,12 @@ export class OrdersService {
   constructor(
     private readonly em: EntityManager,
     private readonly notificationsService: NotificationsService,
+    private readonly configService: ConfigService,
   ) {}
+
+  private get dueDays(): number {
+    return this.configService.get<number>('payment.dueDays') ?? 7;
+  }
 
   // Dapur melihat pesanan dapurnya, tengkulak melihat pesanan masuk untuknya. Terbaru dulu.
   async findAll(
@@ -250,11 +257,12 @@ export class OrdersService {
   complete(caller: AuthenticatedUser, orderId: string, dto: CompleteOrderDto) {
     // Diisi oleh apply, dibaca oleh logNote (keduanya dipanggil sekali, berurutan).
     let koreksiDipangkas = 0;
+    let nomorTagihan = '';
     return this.transition(caller, orderId, {
       by: 'dapur',
       from: OrderStatus.DIKIRIM,
       to: OrderStatus.SELESAI,
-      apply: async (order) => {
+      apply: async (order, em) => {
         if (dto.receivedQuantity > order.quantity) {
           throw new BadRequestException(
             `Jumlah diterima tidak boleh melebihi jumlah pesanan (${order.quantity})`,
@@ -281,6 +289,16 @@ export class OrdersService {
           dto.receivedQuantity,
         ).koreksiDipangkas;
         terapkanBiayaLayanan(order);
+
+        // Tagihan lahir di transaksi yang sama supaya tidak ada pesanan selesai
+        // tanpa tagihan. Murni operasi database: link QRIS diterbitkan terpisah,
+        // di luar transaksi, karena baris pesanan ini sedang terkunci.
+        //
+        // Sengaja TIDAK memanggil assertTidakAdaTunggakan di sini: memblokir
+        // konfirmasi penerimaan membuat utang mustahil dilunasi, karena tagihan
+        // berikutnya hanya lahir setelah pesanan selesai.
+        const tagihan = await buatTagihanPesanan(em, order, this.dueDays);
+        nomorTagihan = tagihan.invoiceNumber;
       },
       logNote: (order) => {
         const dipangkas = koreksiDipangkas;
@@ -290,6 +308,7 @@ export class OrdersService {
             ? 'sesuai'
             : `tidak sesuai: ${order.receiptNote}`) +
           `. Nilai akhir ${nilaiAkhirPesanan(order)}, biaya layanan ${order.feeAmount}` +
+          `, tagihan ${nomorTagihan}` +
           (dipangkas
             ? `. Koreksi sengketa dipangkas ${dipangkas} karena melebihi nilai yang diterima`
             : '')
@@ -304,6 +323,10 @@ export class OrdersService {
     kitchenId: string,
     dto: CreateOrderDto,
   ): Promise<string> {
+    // Diperiksa sebelum baris produk dikunci, supaya dapur yang menunggak tidak
+    // mengambil write lock pada produk yang ramai hanya untuk ditolak sesudahnya.
+    await assertTidakAdaTunggakan(em, kitchenId);
+
     // Baris produk dikunci supaya stok tidak minus kalau ada pesanan bersamaan.
     const product = await em.findOne(
       Product,

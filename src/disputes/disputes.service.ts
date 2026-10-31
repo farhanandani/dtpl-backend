@@ -16,6 +16,10 @@ import {
 } from './dto/dispute.dto';
 import { Order } from '@App/orders/entities/order.entity';
 import { hitungUlangBiayaLayanan } from '@App/orders/order-fee.util';
+import {
+  assertSengketaMasihBoleh,
+  sinkronkanTagihan,
+} from '@App/payments/sync-invoice.util';
 import { Kitchen } from '@App/kitchen/entities/kitchen.entity';
 import { Tengkulak } from '@App/tengkulak/entities/tengkulak.entity';
 import { User } from '@App/users/entities/user.entity';
@@ -194,6 +198,9 @@ export class DisputesService {
           'Sengketa hanya bisa diajukan untuk pesanan berstatus Dikirim atau Selesai',
         );
       }
+      // QRIS yang sudah terbit tidak bisa dicabut, jadi nilai tagihan tidak boleh
+      // bergerak lagi setelah itu.
+      await assertSengketaMasihBoleh(em, order.id);
       const unresolved = await em.count(OrderDispute, {
         order: order.id,
         status: { $ne: DisputeStatus.SELESAI },
@@ -582,6 +589,10 @@ export class DisputesService {
         hitungUlangBiayaLayanan(ctx.order);
       }
     }
+    // Tagihan mengikuti nilai pesanan selama belum diterbitkan linknya, dan ikut
+    // jadi bisa dibayar begitu sengketa terakhir pada pesanan itu selesai.
+    // Urutan lock: sengketa -> pesanan (keduanya sudah dipegang mutate()) -> tagihan.
+    await sinkronkanTagihan(ctx.em, ctx.order);
     ctx.dispute.status = DisputeStatus.SELESAI;
     ctx.dispute.resolution = result.resolution;
     ctx.dispute.correctionAmount = result.amount;
