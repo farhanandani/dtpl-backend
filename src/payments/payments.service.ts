@@ -313,6 +313,9 @@ export class PaymentsService {
       return { received: true };
     }
 
+    // Jalur cepat: menghindari membuka transaksi untuk event yang jelas tidak
+    // mengubah apa pun. Keputusan yang MENGIKAT diambil ulang di dalam lock
+    // (lihat terapkanKeputusan), karena pembacaan di sini tanpa lock dan bisa basi.
     const keputusan = putuskanEvent({
       eventType,
       statusTagihan: invoice.status,
@@ -334,7 +337,7 @@ export class PaymentsService {
       return { received: true };
     }
 
-    await this.terapkanKeputusan(event, invoice.id, keputusan, data);
+    await this.terapkanKeputusan(event, invoice.id, eventType, data);
     return { received: true };
   }
 
@@ -346,8 +349,7 @@ export class PaymentsService {
   private async terapkanKeputusan(
     event: PaymentWebhookEvent,
     invoiceId: string,
-    keputusan:
-      { aksi: 'lunasi'; perluTinjau: boolean } | { aksi: 'lepas_link' },
+    eventType: string,
     data: NonNullable<PayloadWebhook['data']>,
   ) {
     await this.em.transactional(async (em) => {
@@ -362,6 +364,39 @@ export class PaymentsService {
         { id: invoiceId },
         { lockMode: LockMode.PESSIMISTIC_WRITE, populate: ['order'] },
       );
+
+      const barisEvent = await em.findOneOrFail(PaymentWebhookEvent, {
+        id: event.id,
+      });
+      // Dua kiriman identik yang datang hampir bersamaan bisa sama-sama melihat
+      // processedAt masih kosong di luar lock. Yang kedua sampai di sini setelah
+      // yang pertama commit, jadi diperiksa ulang di dalam lock -- tanpa ini
+      // dapur menerima notifikasi "Tagihan lunas" dua kali.
+      if (barisEvent.processedAt) {
+        return;
+      }
+
+      // Keputusan diambil ulang terhadap keadaan tagihan yang sudah terkunci.
+      // Keputusan di luar lock dihitung dari pembacaan tanpa lock, dan bisa sudah
+      // basi -- misalnya Superadmin membatalkan tagihan di antara keduanya, yang
+      // tanpa pemeriksaan ulang akan ditimpa menjadi lunas.
+      const keputusan = putuskanEvent({
+        eventType,
+        statusTagihan: invoice.status,
+        nominalDibayar: angkaAtauNull(data.amount),
+        nominalTagihan: Number(invoice.totalAmount),
+        waktuEvent: tanggalAtauNull(data.paid_at),
+        waktuEventTerakhir: invoice.lastEventAt ?? null,
+      });
+      if (keputusan.aksi === 'abaikan') {
+        barisEvent.invoice = em.getReference(OrderInvoice, invoice.id, {
+          wrapped: true,
+        });
+        barisEvent.error = keputusan.alasan;
+        barisEvent.processedAt = new Date();
+        em.persist(barisEvent);
+        return;
+      }
 
       // Hanya maju kalau gateway benar-benar melaporkan waktunya. Memakai jam
       // server sebagai pengganti akan mencap event tanpa paid_at (failed/expired)
@@ -410,9 +445,6 @@ export class PaymentsService {
 
       em.persist(invoice);
 
-      const barisEvent = await em.findOneOrFail(PaymentWebhookEvent, {
-        id: event.id,
-      });
       barisEvent.invoice = em.getReference(OrderInvoice, invoice.id, {
         wrapped: true,
       });

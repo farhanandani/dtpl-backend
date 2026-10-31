@@ -2,7 +2,12 @@
 
 Backend branch `farhan/biaya-layanan-tagihan` menambah biaya layanan platform dan tagihan QRIS. Dokumen ini adalah prompt siap-pakai untuk agent yang bekerja di `dtpl-frontend`.
 
-> **Status:** review akhir seluruh branch backend masih berjalan saat dokumen ini ditulis. Kalau review itu mengubah bentuk respons, bagian "Kontrak API" di bawah ikut berubah — **verifikasi ke Swagger `/docs` sebelum mulai**, jangan percaya dokumen ini buta.
+> **Status:** review akhir seluruh branch backend sudah selesai. Ia menemukan 2 Critical + 4 Important yang semuanya sudah diperbaiki (commit `13f8373`), dan **tidak ada** yang mengubah bentuk respons — jadi kontrak API di bawah masih berlaku. Tetap verifikasi ke Swagger `/docs` sebelum mulai; itu sumber kebenaran, bukan dokumen ini.
+>
+> **Prasyarat pemilik repo backend sebelum frontend bisa diuji end to end:**
+> 1. Jalankan empat migration berurutan: `pnpm migration:up` di `../dtpl-backend`.
+> 2. Isi env: `PAYMENT_BASE_URL`, `PAYMENT_API_KEY`, dan **tepat satu** dari `PAYMENT_WEBHOOK_SECRET` / `PAYMENT_WEBHOOK_TOKEN` — tanpa keduanya setiap webhook dibalas 401. Plus `PAYMENT_SUCCESS_URL` dan `PAYMENT_CANCEL_URL`.
+> 3. Daftarkan `POST /payments/webhook` di dashboard Sumopod. Endpoint itu `@ApiExcludeEndpoint()`, jadi tidak muncul di Swagger.
 
 ---
 
