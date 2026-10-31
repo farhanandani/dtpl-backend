@@ -37,6 +37,7 @@ import { resolveBiayaLayanan } from '@App/biaya-layanan/resolve-biaya-layanan.ut
 import { buatTagihanPesanan } from '@App/payments/create-invoice.util';
 import { assertTidakAdaTunggakan } from '@App/payments/assert-no-overdue-invoice.util';
 import { OrderInvoice } from '@App/payments/entities/order-invoice.entity';
+import { sweepTagihanJatuhTempo } from '@App/payments/overdue-sweep.util';
 import {
   nilaiAkhirPesanan,
   nilaiPesanan,
@@ -100,6 +101,11 @@ export class OrdersService {
     caller: AuthenticatedUser,
     { page, limit, view, status }: OrdersQueryDto,
   ) {
+    // Lazy sweep, pola yang sama dengan expireOverduePermintaan: repo ini tidak
+    // punya penjadwal, jadi pemberitahuan jatuh tempo dipicu dari handler yang
+    // paling sering dibuka dapur.
+    await sweepTagihanJatuhTempo(this.em, this.notificationsService);
+
     let scope: { column: 'kitchen_id' | 'tengkulak_id'; id: string };
     if (
       caller.roles.includes(UserRole.AKUNTAN_DAPUR) ||

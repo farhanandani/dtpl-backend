@@ -28,6 +28,7 @@ import { gatewayOrderId } from './invoice-number.util';
 import { bolehTagihkan } from './overdue.util';
 import { SumopodClient } from './sumopod.client';
 import { kunciIdempotensi, putuskanEvent } from './webhook-event.util';
+import { sweepTagihanJatuhTempo } from './overdue-sweep.util';
 
 const INVOICE_POPULATE = ['order', 'kitchen'] as const;
 
@@ -87,6 +88,8 @@ export class PaymentsService {
 
   // Dapur melihat tagihan dapurnya, Superadmin melihat semua. Terbaru dulu.
   async findAll(caller: AuthenticatedUser, query: ListTagihanQueryDto) {
+    await sweepTagihanJatuhTempo(this.em, this.notificationsService);
+
     const where: FilterQuery<OrderInvoice> = {};
     if (this.isDapur(caller)) {
       const kitchen = await requireCallerKitchen(this.em, caller.userId);
