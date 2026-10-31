@@ -149,10 +149,20 @@ export class PaymentsService {
     });
 
     await this.em.transactional(async (em) => {
+      // Pesanan dikunci lebih dulu, mengikuti urutan global sengketa -> pesanan
+      // -> tagihan. notifyTagihan di bawah menyisipkan baris notification yang
+      // mereferensi order_id, dan InnoDB mengambil shared lock pada baris orders
+      // untuk pemeriksaan foreign key -- tanpa mengunci pesanan lebih dulu, jalur
+      // ini menjadi tagihan -> pesanan dan deadlock dengan putusan sengketa.
+      await em.findOne(
+        Order,
+        { id: invoice.order.id },
+        { lockMode: LockMode.PESSIMISTIC_WRITE },
+      );
       const baris = await em.findOneOrFail(
         OrderInvoice,
         { id: invoice.id },
-        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, populate: ['order'] },
       );
       baris.linkAttempt = percobaan;
       baris.gatewayPaymentId = hasil.paymentId;
@@ -256,7 +266,7 @@ export class PaymentsService {
     const data = payload.data ?? {};
     const externalId = kunciIdempotensi(headers['svix-id'], data, eventType);
 
-    const event = this.em.create(PaymentWebhookEvent, {
+    let event = this.em.create(PaymentWebhookEvent, {
       externalId,
       eventType,
       payload,
@@ -264,12 +274,34 @@ export class PaymentsService {
     try {
       await this.em.persist(event).flush();
     } catch (error) {
-      if (error instanceof UniqueConstraintViolationException) {
-        // Kiriman ganda. Sudah pernah diterapkan, jadi tidak ada yang dikerjakan.
-        this.logger.log(`Webhook ${externalId} duplikat, diabaikan`);
+      if (!(error instanceof UniqueConstraintViolationException)) {
+        throw error;
+      }
+      // Kiriman ganda. TAPI belum tentu sudah diterapkan: baris event di-commit
+      // di flush-nya sendiri, sementara efeknya diterapkan di transaksi berikutnya.
+      // Kalau transaksi itu gagal (deadlock, koneksi putus, restart), gateway akan
+      // mengirim ulang dan membalas sukses di sini berarti pembayaran hilang
+      // selamanya -- uang masuk, tagihan tetap menunggu pembayaran.
+      //
+      // processedAt hanya terisi di transaksi yang sama dengan efeknya, jadi ia
+      // penanda yang bisa dipercaya: kosong berarti percobaan sebelumnya gagal
+      // di tengah, dan event ini harus diproses ulang.
+      const sebelumnya = await this.em.findOne(PaymentWebhookEvent, {
+        externalId,
+      });
+      if (sebelumnya?.processedAt) {
+        this.logger.log(
+          `Webhook ${externalId} duplikat dan sudah pernah diterapkan, diabaikan`,
+        );
         return { received: true };
       }
-      throw error;
+      if (!sebelumnya) {
+        throw error;
+      }
+      this.logger.warn(
+        `Webhook ${externalId} pernah diterima tapi belum pernah diterapkan, diproses ulang`,
+      );
+      event = sebelumnya;
     }
 
     const invoice = await this.cariTagihanDariGateway(data.order_id);
@@ -291,6 +323,13 @@ export class PaymentsService {
     });
 
     if (keputusan.aksi === 'abaikan') {
+      // payment.completed yang diabaikan berarti uang kemungkinan sudah masuk
+      // tapi tagihannya tidak bergerak. Ditandai supaya Superadmin melihatnya,
+      // bukan hanya tercatat di baris event yang tidak ditampilkan di mana pun.
+      if (eventType === 'payment.completed') {
+        invoice.needsReview = true;
+        this.em.persist(invoice);
+      }
       await this.tandaiEvent(event, keputusan.alasan, invoice);
       return { received: true };
     }
@@ -324,14 +363,23 @@ export class PaymentsService {
         { lockMode: LockMode.PESSIMISTIC_WRITE, populate: ['order'] },
       );
 
-      invoice.lastEventAt = tanggalAtauNull(data.paid_at) ?? new Date();
+      // Hanya maju kalau gateway benar-benar melaporkan waktunya. Memakai jam
+      // server sebagai pengganti akan mencap event tanpa paid_at (failed/expired)
+      // dengan waktu sekarang, lalu menolak payment.completed yang sah hanya
+      // karena paid_at-nya lebih awal -- pembayaran diterima tapi tagihan tetap
+      // menunggu pembayaran.
+      invoice.lastEventAt =
+        tanggalAtauNull(data.paid_at) ?? invoice.lastEventAt ?? null;
 
       if (keputusan.aksi === 'lunasi') {
         invoice.status = InvoiceStatus.LUNAS;
         invoice.paidAt = tanggalAtauNull(data.paid_at) ?? new Date();
         invoice.paidAmount = angkaAtauNull(data.amount);
-        invoice.gatewayFee = angkaAtauNull(data.fee);
-        invoice.netAmount = angkaAtauNull(data.net_amount);
+        // Jangan menimpa dengan null: nilainya sudah tersimpan saat link
+        // diterbitkan, dan menghapusnya membuat laporan melebih-lebihkan margin
+        // platform sebesar seluruh biaya gateway.
+        invoice.gatewayFee = angkaAtauNull(data.fee) ?? invoice.gatewayFee;
+        invoice.netAmount = angkaAtauNull(data.net_amount) ?? invoice.netAmount;
         invoice.settledAt = tanggalAtauNull(data.settled_at);
         invoice.needsReview = keputusan.perluTinjau;
 

@@ -1,6 +1,11 @@
 import { InvoiceStatus } from '../enum/invoice-status.enum';
 
-export type TagihanRingkas = { id: string; status: InvoiceStatus; dueAt: Date };
+export type TagihanRingkas = {
+  id: string;
+  status: InvoiceStatus;
+  dueAt: Date;
+  totalAmount: number;
+};
 
 /**
  * Mengidentifikasi tagihan yang tertunggak.
@@ -14,7 +19,15 @@ export function tagihanTertunggak<T extends TagihanRingkas>(
   now: Date,
 ): T[] {
   return tagihan.filter(
-    (t) => t.status === InvoiceStatus.MENUNGGU_PEMBAYARAN && t.dueAt < now,
+    (t) =>
+      t.status === InvoiceStatus.MENUNGGU_PEMBAYARAN &&
+      t.dueAt < now &&
+      // Tagihan bernilai 0 bukan utang, dan justru TIDAK BISA dibayar:
+      // bolehTagihkan() menolak menerbitkan link untuknya. Kalau ia ikut
+      // memblokir, dapur terkunci tanpa jalan keluar selain pembatalan
+      // Superadmin. Terjadi saat pesanan diterima 0 unit, atau saat koreksi
+      // sengketa menihilkan nilai barang sebelum link diterbitkan.
+      t.totalAmount > 0,
   );
 }
 

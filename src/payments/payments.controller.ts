@@ -17,7 +17,7 @@ import {
   ApiExcludeEndpoint,
   ApiOperation,
 } from '@nestjs/swagger';
-import { ThrottlerGuard } from '@nestjs/throttler';
+import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { JwtAuthGuard } from '@App/auth/guards/jwt-auth.guard';
 import { RolesGuard } from '@App/common/guards/roles.guard';
 import { Roles } from '@App/common/decorators/roles.decorator';
@@ -43,6 +43,12 @@ export class PaymentsWebhookController {
 
   @Post('webhook')
   @UseGuards(ThrottlerGuard)
+  // Batas global (5 per menit) disetel untuk login dan terlalu ketat di sini:
+  // semua kiriman Sumopod datang dari satu IP, jadi kiriman keenam dalam satu
+  // menit akan 429. Gateway memang mengirim ulang, tapi lonjakan wajar (beberapa
+  // dapur membayar bersamaan) tidak boleh ditolak sebagai satu kelompok.
+  // Otentikasi sebenarnya ada pada tanda tangan di body, bukan pada rate limit.
+  @Throttle({ default: { limit: 120, ttl: 60_000 } })
   @ApiExcludeEndpoint()
   webhook(@Req() req: RawBodyRequest<Request>) {
     // Verifikasi dihitung dari byte asli: satu karakter whitespace yang diformat

@@ -11,10 +11,16 @@ import {
 const NOW = new Date('2026-10-31T03:00:00Z');
 const KEMARIN = new Date('2026-10-30T03:00:00Z');
 const BESOK = new Date('2026-11-01T03:00:00Z');
-const t = (status: InvoiceStatus, dueAt: Date, id = 'inv-1'): TagihanRingkas => ({
+const t = (
+  status: InvoiceStatus,
+  dueAt: Date,
+  id = 'inv-1',
+  totalAmount = 1_025_000,
+): TagihanRingkas => ({
   id,
   status,
   dueAt,
+  totalAmount,
 });
 
 describe('tagihanTertunggak', () => {
@@ -63,6 +69,41 @@ describe('tagihanTertunggak', () => {
 
   it('daftar kosong menghasilkan daftar kosong', () => {
     expect(tagihanTertunggak([], NOW)).toHaveLength(0);
+  });
+});
+
+describe('tagihanTertunggak dan tagihan bernilai nol', () => {
+  it('tagihan bernilai 0 tidak pernah dianggap tertunggak', () => {
+    // Pesanan yang diterima 0 unit menghasilkan tagihan Rp 0. Kalau ia ikut
+    // memblokir, dapur terkunci: bolehTagihkan() menolak menerbitkan linknya,
+    // jadi tidak ada cara melunasinya selain pembatalan Superadmin.
+    expect(
+      tagihanTertunggak(
+        [t(InvoiceStatus.MENUNGGU_PEMBAYARAN, KEMARIN, 'inv-nol', 0)],
+        NOW,
+      ),
+    ).toHaveLength(0);
+  });
+
+  it('tagihan bernilai 0 dan tagihan bernilai nyata dipisah dengan benar', () => {
+    const hasil = tagihanTertunggak(
+      [
+        t(InvoiceStatus.MENUNGGU_PEMBAYARAN, KEMARIN, 'inv-nol', 0),
+        t(InvoiceStatus.MENUNGGU_PEMBAYARAN, KEMARIN, 'inv-nyata', 50_000),
+      ],
+      NOW,
+    );
+    expect(hasil).toHaveLength(1);
+    expect(hasil[0].id).toBe('inv-nyata');
+  });
+
+  it('nilai negatif juga tidak memblokir', () => {
+    expect(
+      tagihanTertunggak(
+        [t(InvoiceStatus.MENUNGGU_PEMBAYARAN, KEMARIN, 'inv-minus', -1)],
+        NOW,
+      ),
+    ).toHaveLength(0);
   });
 });
 

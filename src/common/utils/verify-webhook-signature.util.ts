@@ -80,7 +80,7 @@ function verifikasiSvix(
   }
 
   const secretBytes = Buffer.from(
-    signingSecret.replace('whsec_', ''),
+    signingSecret.replace(/^whsec_/, ''),
     'base64',
   );
   const signedContent = `${svixId}.${svixTimestamp}.${rawBody}`;
