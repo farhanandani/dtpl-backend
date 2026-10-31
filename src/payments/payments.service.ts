@@ -29,6 +29,7 @@ import { bolehTagihkan } from './overdue.util';
 import { SumopodClient } from './sumopod.client';
 import { kunciIdempotensi, putuskanEvent } from './webhook-event.util';
 import { sweepTagihanJatuhTempo } from './overdue-sweep.util';
+import { catatSetoran } from './create-setoran.util';
 
 const INVOICE_POPULATE = ['order', 'kitchen'] as const;
 
@@ -333,6 +334,10 @@ export class PaymentsService {
         invoice.netAmount = angkaAtauNull(data.net_amount);
         invoice.settledAt = tanggalAtauNull(data.settled_at);
         invoice.needsReview = keputusan.perluTinjau;
+
+        // Kewajiban setoran dicatat di transaksi yang sama, supaya tidak ada
+        // tagihan lunas tanpa catatan apa yang terutang ke tengkulak.
+        await catatSetoran(em, invoice, invoice.order.getEntity());
 
         await this.notificationsService.notifyTagihan(
           em,

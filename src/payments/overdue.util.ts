@@ -45,6 +45,23 @@ export function bolehTagihkan(
  * Nilai beku begitu link pernah diterbitkan (linkAttempt > 0),
  * karena QRIS yang sudah terbit tidak bisa dicabut dan nilainya tidak bisa berubah.
  */
+/**
+ * Apakah tagihan yang ditahan sudah boleh dibayar.
+ *
+ * Tagihan ditahan selama masih ada sengketa yang belum selesai pada pesanannya.
+ * `sengketaBelumSelesai` **tidak boleh menghitung sengketa yang sedang diselesaikan
+ * saat ini** — kalau ikut dihitung, tagihan tidak akan pernah lepas dari ditahan.
+ *
+ * Sengaja berupa fungsi murni dengan hitungan sebagai argumen, bukan query di dalam
+ * sendiri: justru kesalahan menghitung diri sendiri itu yang perlu bisa diuji.
+ */
+export function tagihanJadiBisaDibayar(
+  status: InvoiceStatus,
+  sengketaBelumSelesai: number,
+): boolean {
+  return status === InvoiceStatus.DITAHAN && sengketaBelumSelesai === 0;
+}
+
 export function nilaiTagihanBeku(linkAttempt: number): boolean {
   return linkAttempt > 0;
 }

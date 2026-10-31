@@ -241,6 +241,10 @@ export class PenawaranService {
   ) {
     const kitchen = await requireCallerKitchen(this.em, caller.userId);
     await expireOverduePermintaan(this.em);
+    // Memilih penawaran menciptakan pesanan, jadi gerbangnya sama dengan pembuatan
+    // pesanan katalog. Diperiksa sebelum transaksi dimulai supaya dapur yang
+    // menunggak tidak mengambil write lock pada baris permintaan hanya untuk ditolak.
+    await assertTidakAdaTunggakan(this.em, kitchen.id);
 
     // Nomor pesanan bisa bentrok dengan pesanan katalog yang dibuat bersamaan, jadi dicoba ulang.
     for (let attempt = 1; ; attempt++) {
@@ -255,9 +259,6 @@ export class PenawaranService {
             throw new NotFoundException('Permintaan tidak ditemukan');
           }
           assertAcceptingOffers(permintaan);
-          // Memilih penawaran menciptakan pesanan, jadi gerbangnya sama dengan
-          // pembuatan pesanan katalog.
-          await assertTidakAdaTunggakan(em, permintaan.kitchen.id);
 
           const offers = await em.find(Penawaran, {
             permintaan: permintaan.id,

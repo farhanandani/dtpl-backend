@@ -589,11 +589,13 @@ export class DisputesService {
         hitungUlangBiayaLayanan(ctx.order);
       }
     }
+    ctx.dispute.status = DisputeStatus.SELESAI;
     // Tagihan mengikuti nilai pesanan selama belum diterbitkan linknya, dan ikut
     // jadi bisa dibayar begitu sengketa terakhir pada pesanan itu selesai.
+    // Id sengketa ini dikecualikan karena hitungannya query database: di DB ia
+    // masih berstatus belum selesai sampai transaksinya commit.
     // Urutan lock: sengketa -> pesanan (keduanya sudah dipegang mutate()) -> tagihan.
-    await sinkronkanTagihan(ctx.em, ctx.order);
-    ctx.dispute.status = DisputeStatus.SELESAI;
+    await sinkronkanTagihan(ctx.em, ctx.order, ctx.dispute.id);
     ctx.dispute.resolution = result.resolution;
     ctx.dispute.correctionAmount = result.amount;
     ctx.dispute.resolutionNote = result.note;
