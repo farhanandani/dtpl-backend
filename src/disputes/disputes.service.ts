@@ -15,6 +15,7 @@ import {
   OpenDisputeDto,
 } from './dto/dispute.dto';
 import { Order } from '@App/orders/entities/order.entity';
+import { hitungUlangBiayaLayanan } from '@App/orders/order-fee.util';
 import { Kitchen } from '@App/kitchen/entities/kitchen.entity';
 import { Tengkulak } from '@App/tengkulak/entities/tengkulak.entity';
 import { User } from '@App/users/entities/user.entity';
@@ -574,6 +575,12 @@ export class DisputesService {
       ctx.order.correctionAmount =
         Math.round((Number(ctx.order.correctionAmount) + result.amount) * 100) /
         100;
+      // Biaya layanan mengikuti nilai akhir pesanan, jadi ikut dihitung ulang dengan
+      // tarif yang sudah dibekukan pada pesanan. Pesanan yang masih dikirim belum
+      // dibebani biaya, jadi tidak perlu disentuh.
+      if (ctx.order.status === OrderStatus.SELESAI) {
+        hitungUlangBiayaLayanan(ctx.order);
+      }
     }
     ctx.dispute.status = DisputeStatus.SELESAI;
     ctx.dispute.resolution = result.resolution;

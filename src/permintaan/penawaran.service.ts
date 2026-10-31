@@ -30,6 +30,7 @@ import {
 import { Order } from '@App/orders/entities/order.entity';
 import { OrderStatusLog } from '@App/orders/entities/order-status-log.entity';
 import { nextOrderNumber } from '@App/orders/order-number.util';
+import { resolveBiayaLayanan } from '@App/biaya-layanan/resolve-biaya-layanan.util';
 import { Product } from '@App/products/entities/product.entity';
 import { Tengkulak } from '@App/tengkulak/entities/tengkulak.entity';
 import { User } from '@App/users/entities/user.entity';
@@ -272,6 +273,9 @@ export class PenawaranService {
           permintaan.status = PermintaanStatus.TERPENUHI;
           permintaan.closedAt = new Date();
 
+          // Tarif biaya layanan dibekukan sama seperti jalur katalog, supaya pesanan
+          // dari penawaran terpilih juga ikut dikenai biaya.
+          const biaya = await resolveBiayaLayanan(em, permintaan.kitchen.id);
           const order = em.create(Order, {
             orderNumber: await nextOrderNumber(em),
             status: OrderStatus.MENUNGGU,
@@ -286,6 +290,10 @@ export class PenawaranService {
             note: chosen.note ?? null,
             createdBy: em.getReference(User, caller.userId),
             permintaan,
+            feeRule: biaya.feeRule,
+            feeType: biaya.feeType,
+            feeValue: biaya.feeValue,
+      feeMinimum: biaya.feeMinimum,
           });
           em.persist(order);
           em.persist(

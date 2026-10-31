@@ -19,6 +19,7 @@ import {
   UpdatePermintaanDto,
 } from './dto/permintaan.dto';
 import { serializePenawaran, serializePermintaan } from './tender.serializer';
+import { resolveBiayaLayanan } from '@App/biaya-layanan/resolve-biaya-layanan.util';
 import {
   assertTenderDates,
   dateOnly,
@@ -188,10 +189,20 @@ export class PermintaanService {
         orderBy: { unitPrice: 'asc', createdAt: 'asc' },
       },
     );
+    // Daftar penawaran adalah "keranjang" dapur, jadi biaya layanan ikut ditampilkan
+    // supaya dapur tahu total yang akan dibayar sebelum memilih penawaran.
+    const tarif = await resolveBiayaLayanan(this.em, permintaan.kitchen.id);
     return {
       permintaan: serializePermintaan(permintaan),
+      tarifBiayaLayanan: tarif.feeType
+        ? {
+            type: tarif.feeType,
+            value: tarif.feeValue,
+            minimum: tarif.feeMinimum ?? 0,
+          }
+        : null,
       items: offers.map((o) => ({
-        ...serializePenawaran(o),
+        ...serializePenawaran(o, tarif),
         // Penawaran boleh sebagian; ini menandai yang sanggup memenuhi seluruh jumlah.
         coversFullQuantity: o.quantity >= permintaan.quantity,
       })),
