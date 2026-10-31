@@ -27,4 +27,18 @@ export const envValidationSchema = Joi.object({
   MAIL_USER: Joi.string().required(),
   MAIL_PASSWORD: Joi.string().required(),
   MAIL_FROM: Joi.string().default('noreply@digivow.com'),
+
+  // Sengaja opsional, bukan required: .env yang sudah dipakai tim tidak boleh
+  // membuat aplikasi gagal boot hanya karena pembayaran belum dikonfigurasi.
+  // PaymentsService melempar error yang jelas saat dipakai tanpa konfigurasi.
+  PAYMENT_BASE_URL: Joi.string()
+    .uri()
+    .default('https://api-pay-sandbox.sumopod.com'),
+  PAYMENT_API_KEY: Joi.string().allow('').optional(),
+  PAYMENT_WEBHOOK_SECRET: Joi.string().allow('').optional(),
+  PAYMENT_WEBHOOK_TOKEN: Joi.string().allow('').optional(),
+  PAYMENT_EXPIRES_IN_HOURS: Joi.number().min(1).max(24).default(24),
+  PAYMENT_DUE_DAYS: Joi.number().min(1).default(7),
+  PAYMENT_SUCCESS_URL: Joi.string().allow('').optional(),
+  PAYMENT_CANCEL_URL: Joi.string().allow('').optional(),
 });
