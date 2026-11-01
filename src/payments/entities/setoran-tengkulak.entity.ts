@@ -5,7 +5,11 @@ import { Tengkulak } from '@App/tengkulak/entities/tengkulak.entity';
 import { User } from '@App/users/entities/user.entity';
 import { OrderInvoice } from './order-invoice.entity';
 
-// Catatan kewajiban setoran ke tengkulak, lahir saat tagihan dapur lunas.
+// Catatan kewajiban setoran ke tengkulak, lahir saat PESANAN SELESAI -- bukan saat
+// tagihan lunas. Dapur membayar di muka, tapi dana ditahan platform sampai barangnya
+// benar-benar diterima: platform tidak boleh berutang ke tengkulak atas barang yang
+// belum sampai, dan nilai yang disetor harus nilai yang DITERIMA, bukan yang dipesan.
+//
 // Tidak ada integrasi payout: Superadmin menarik dana dari dashboard Sumopod lalu
 // mentransfer ke tengkulak sendiri, dan menandai barisnya di sini.
 export const SetoranTengkulak = defineEntity({
@@ -22,10 +26,15 @@ export const SetoranTengkulak = defineEntity({
     invoice: () =>
       p.manyToOne(OrderInvoice).unique().deleteRule('cascade').ref(),
     tengkulak: () => p.manyToOne(Tengkulak).ref(),
-    // Nilai barang saja, bukan total tagihan: biaya layanan milik platform.
-    // Dibekukan dari goodsAmount tagihan, jadi kebal perubahan apa pun di hilir.
+    // Nilai barang yang DITERIMA saja, bukan total tagihan: biaya layanan milik platform.
+    // Masih bisa turun kalau sengketa dikoreksi setelah pesanan selesai, tapi hanya
+    // selama statusnya menunggu -- lihat needsReview.
     amount: p.decimal('number').precision(15).scale(2),
     status: p.enum(() => SetoranStatus).default(SetoranStatus.MENUNGGU),
+    // Ditandai kalau koreksi sengketa menurunkan nilai barang SETELAH uangnya ditransfer.
+    // Uang yang sudah keluar tidak bisa ditarik lewat sistem, jadi yang bisa dilakukan
+    // hanya memanggil Superadmin untuk menagihnya ke tengkulak di luar sistem.
+    needsReview: p.boolean().default(false),
     settledAt: p.datetime().nullable(),
     settledBy: () => p.manyToOne(User).nullable().deleteRule('set null').ref(),
     note: p.text().nullable(),

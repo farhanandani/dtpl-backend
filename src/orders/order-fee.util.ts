@@ -66,9 +66,13 @@ export function terapkanPenerimaan(
 }
 
 /**
- * Membebankan biaya layanan saat pesanan selesai, memakai tarif yang dibekukan pada
- * pesanan. Tidak pernah mencari aturan lagi: perubahan aturan tidak boleh mengubah
- * pesanan yang sudah ada.
+ * Membebankan biaya layanan saat tengkulak MENERIMA pesanan (menunggu -> diproses),
+ * memakai tarif yang dibekukan pada pesanan. Tidak pernah mencari aturan lagi:
+ * perubahan aturan tidak boleh mengubah pesanan yang sudah ada.
+ *
+ * `feeChargedAt` dicap di sini dan tidak pernah digeser sesudahnya -- ia yang menjadi
+ * dasar periode laporan pendapatan. Perhitungan ulang setelah penerimaan atau sengketa
+ * memakai `hitungUlangBiayaLayanan`, yang sengaja tidak menyentuh cap waktunya.
  */
 export function terapkanBiayaLayanan(
   order: PesananBiaya,
@@ -79,8 +83,11 @@ export function terapkanBiayaLayanan(
 }
 
 /**
- * Menghitung ulang biaya setelah sengketa mengoreksi nilai pesanan. Waktu pembebanan
- * tidak digeser, supaya pendapatan tetap tercatat pada periode pesanan itu selesai.
+ * Menghitung ulang biaya setelah penerimaan atau sengketa mengubah nilai pesanan.
+ *
+ * Waktu pembebanan sengaja TIDAK digeser, supaya pendapatan tetap tercatat pada periode
+ * pesanan itu ditagihkan. Menggesernya akan memindahkan pendapatan ke periode lain
+ * setiap kali sebuah sengketa diputus, termasuk ke periode yang laporannya sudah ditutup.
  */
 export function hitungUlangBiayaLayanan(order: PesananBiaya): void {
   order.feeAmount = hitungBiayaLayanan(nilaiAkhirPesanan(order), order);

@@ -5,7 +5,10 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { clampExpiresInHours } from './payment-config.util';
+import {
+  clampExpiresInHours,
+  sanitizeRedirectUrl,
+} from './payment-config.util';
 
 const PATH_BUAT_PEMBAYARAN = '/api/v1/payments';
 const TIMEOUT_MS = 15_000;
@@ -82,6 +85,13 @@ export class SumopodClient {
       );
     }
 
+    // Return URL disaring, tidak diteruskan apa adanya: nilai yang ditolak
+    // validator gateway akan menggagalkan seluruh penerbitan link, padahal
+    // kedua field ini opsional. Yang cacat dibuang dan dicatat dengan nilainya
+    // supaya salah konfigurasi terlihat dari log tanpa perlu deploy ulang.
+    const successUrl = this.ambilReturnUrl('payment.successUrl');
+    const cancelUrl = this.ambilReturnUrl('payment.cancelUrl');
+
     const body = {
       order_id: input.orderId,
       amount: input.amount,
@@ -89,8 +99,8 @@ export class SumopodClient {
       expires_in_hours: clampExpiresInHours(
         this.configService.get<number>('payment.expiresInHours'),
       ),
-      success_return_url: this.configService.get<string>('payment.successUrl'),
-      cancel_return_url: this.configService.get<string>('payment.cancelUrl'),
+      success_return_url: successUrl,
+      cancel_return_url: cancelUrl,
       payment_method_type_code: METODE_QRIS,
     };
 
@@ -117,7 +127,9 @@ export class SumopodClient {
     const teks = await respons.text();
     if (!respons.ok) {
       this.logger.error(
-        `Gateway menolak ${input.orderId} dengan status ${respons.status}: ${teks}`,
+        `Gateway menolak ${input.orderId} dengan status ${respons.status}: ${teks}` +
+          ` (success_return_url=${successUrl ?? '(tidak dikirim)'},` +
+          ` cancel_return_url=${cancelUrl ?? '(tidak dikirim)'})`,
       );
       throw new ServiceUnavailableException(
         'Gagal membuat tagihan pembayaran. Coba lagi beberapa saat lagi.',
@@ -167,5 +179,21 @@ export class SumopodClient {
           ? waktuKedaluwarsa
           : null,
     };
+  }
+
+  /**
+   * Membaca satu return URL dari konfigurasi dan membuangnya kalau tidak
+   * memenuhi syarat gateway. Nilai yang dibuang dicatat apa adanya -- itulah
+   * satu-satunya cara melihat isi env yang benar-benar dipakai proses ini.
+   */
+  private ambilReturnUrl(kunci: string): string | undefined {
+    const mentah = this.configService.get<string>(kunci);
+    const bersih = sanitizeRedirectUrl(mentah);
+    if (mentah && !bersih) {
+      this.logger.warn(
+        `${kunci} diabaikan karena ditolak gateway (wajib https dan bukan localhost): ${JSON.stringify(mentah)}`,
+      );
+    }
+    return bersih;
   }
 }

@@ -141,6 +141,9 @@ export class SetoranService {
       id: setoran.id,
       status: setoran.status,
       amount: Number(setoran.amount),
+      // Koreksi sengketa menurunkan nilai barang setelah dana ditransfer: kelebihannya
+      // tidak bisa ditarik lewat sistem, Superadmin yang menagihnya. Lihat `note`.
+      needsReview: setoran.needsReview,
       tengkulakId: tengkulak.id,
       tengkulakName: tengkulak.name,
       tengkulakPhone: tengkulak.phone ?? null,

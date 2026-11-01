@@ -35,10 +35,17 @@ import { recordStockMovement } from '@App/products/stock-movement.util';
 import { nextOrderNumber } from './order-number.util';
 import { resolveBiayaLayanan } from '@App/biaya-layanan/resolve-biaya-layanan.util';
 import { buatTagihanPesanan } from '@App/payments/create-invoice.util';
+import { catatSetoran } from '@App/payments/create-setoran.util';
+import { selaraskanKreditPesanan } from '@App/payments/credit-ledger.util';
+import { ALASAN_BELUM_BISA_KIRIM, bolehKirim } from '@App/payments/kredit.util';
 import { assertTidakAdaTunggakan } from '@App/payments/assert-no-overdue-invoice.util';
 import { OrderInvoice } from '@App/payments/entities/order-invoice.entity';
 import { sweepTagihanJatuhTempo } from '@App/payments/overdue-sweep.util';
+import { InvoiceStatus } from '@App/enum/invoice-status.enum';
+import { KitchenCreditType } from '@App/enum/kitchen-credit-type.enum';
+import { NotificationType } from '@App/enum/notification-type.enum';
 import {
+  hitungUlangBiayaLayanan,
   nilaiAkhirPesanan,
   nilaiPesanan,
   terapkanBiayaLayanan,
@@ -75,6 +82,17 @@ function isDapurRole(caller: AuthenticatedUser): boolean {
     caller.roles.includes(UserRole.AKUNTAN_DAPUR) ||
     caller.roles.includes(UserRole.KEPALA_DAPUR)
   );
+}
+
+function rupiah(nilai: number): string {
+  return `Rp ${nilai.toLocaleString('id-ID')}`;
+}
+
+function tanggal(nilai: Date): string {
+  return new Intl.DateTimeFormat('id-ID', {
+    dateStyle: 'medium',
+    timeZone: 'Asia/Jakarta',
+  }).format(nilai);
 }
 
 // Tanggal hari ini di WIB, format YYYY-MM-DD.
@@ -144,9 +162,15 @@ export class OrdersService {
       }),
       this.summarize(scope),
     ]);
+    // Satu query untuk seluruh halaman, bukan satu per pesanan: daftar pesanan perlu
+    // menandai "menunggu pembayaran" tanpa membuka detailnya.
+    const tagihan = await this.tagihanPerPesanan(orders.map((o) => o.id));
     return {
       items: orders.map((o) =>
-        this.serialize(o, { showFee: scope.column === 'kitchen_id' }),
+        this.serialize(o, {
+          showFee: scope.column === 'kitchen_id',
+          invoice: tagihan.get(o.id) ?? null,
+        }),
       ),
       meta: {
         total,
@@ -202,6 +226,7 @@ export class OrdersService {
         );
         return this.serialize(await this.findOrderOrFail(orderId), {
           showFee: true,
+          invoice: await this.findTagihanPesanan(orderId),
         });
       } catch (error) {
         if (
@@ -215,11 +240,64 @@ export class OrdersService {
     }
   }
 
+  /**
+   * Tengkulak menerima pesanan. Di sinilah tagihan PRABAYAR lahir: dapur harus
+   * melunasinya sebelum `ship()` membukakan jalan barang keluar.
+   *
+   * Dua jalur pesanan sama-sama mulai dari `menunggu` -- katalog lewat
+   * `createInTransaction` di berkas ini dan penawaran terpilih lewat
+   * `PenawaranService.select` -- jadi hook di sini meng-cover keduanya tanpa duplikasi.
+   */
   accept(caller: AuthenticatedUser, orderId: string) {
+    // Diisi oleh apply, dibaca oleh logNote (keduanya dipanggil sekali, berurutan).
+    let nomorTagihan = '';
+    let potongan = 0;
+    let nilaiTagihan = 0;
     return this.transition(caller, orderId, {
       by: 'tengkulak',
       from: OrderStatus.MENUNGGU,
       to: OrderStatus.DIPROSES,
+      apply: async (order, em) => {
+        // Biaya layanan dibebankan di sini, dengan tarif yang sudah dibekukan saat
+        // pesanan dibuat. feeChargedAt karena itu menandai waktu pesanan DITERIMA,
+        // bukan waktu selesai -- dasar periode laporan pendapatan ikut bergeser,
+        // dan itu memang konsekuensi yang dipilih: pendapatan diakui saat ditagihkan.
+        terapkanBiayaLayanan(order);
+
+        // Murni operasi database: baris pesanan ini sedang terkunci, jadi link QRIS
+        // diterbitkan lewat permintaan terpisah di luar transaksi.
+        const hasil = await buatTagihanPesanan(em, order, this.dueDays);
+        nomorTagihan = hasil.invoice.invoiceNumber;
+        potongan = hasil.creditApplied;
+        nilaiTagihan = Number(hasil.invoice.totalAmount);
+
+        await this.notificationsService.notifyTagihan(
+          em,
+          order,
+          caller.userId,
+          {
+            type: NotificationType.TAGIHAN_PRABAYAR,
+            title: 'Tagihan pembayaran pesanan',
+            message:
+              `Pesanan ${order.orderNumber} diterima tengkulak. Tagihan ${nomorTagihan} sebesar ${rupiah(nilaiTagihan)} harus dilunasi sebelum barang dikirim. ` +
+              (potongan > 0
+                ? `Saldo kredit ${rupiah(potongan)} sudah dipakai memotongnya. `
+                : '') +
+              `Jatuh tempo ${tanggal(hasil.invoice.dueAt)}.`,
+          },
+        );
+
+        // Kredit menutup seluruh tagihan: tidak ada yang perlu dibayar, jadi tengkulak
+        // langsung diberi tahu barang sudah bisa dikirim. Tanpa ini ia menunggu
+        // pembayaran yang tidak akan pernah datang lewat gateway.
+        if (hasil.lunasTanpaGateway) {
+          await this.notifyPembayaranDiterima(em, order, caller.userId);
+        }
+      },
+      logNote: (order) =>
+        `Tagihan prabayar ${nomorTagihan} diterbitkan: nilai barang ${nilaiPesanan(order)}, biaya layanan ${order.feeAmount}` +
+        (potongan ? `, dipotong saldo kredit ${potongan}` : '') +
+        `, harus dibayar ${nilaiTagihan}`,
     });
   }
 
@@ -253,18 +331,39 @@ export class OrdersService {
     });
   }
 
+  /**
+   * Gerbang prabayar: barang hanya keluar setelah tagihannya lunas.
+   *
+   * Tagihan dibaca DI DALAM transaksi `transition()` yang sudah memegang
+   * PESSIMISTIC_WRITE pada baris pesanan, mengikuti urutan lock global
+   * sengketa -> pesanan -> tagihan. Pembacaannya sendiri tanpa lock dan itu cukup:
+   * jalur webhook yang menulis status LUNAS mengunci baris pesanan lebih dulu, jadi
+   * selama lock itu dipegang di sini tidak ada pelunasan yang sedang separuh jalan.
+   */
   ship(caller: AuthenticatedUser, orderId: string) {
     return this.transition(caller, orderId, {
       by: 'tengkulak',
       from: OrderStatus.DIPROSES,
       to: OrderStatus.DIKIRIM,
+      apply: async (order, em) => {
+        const invoice = await em.findOne(OrderInvoice, { order: order.id });
+        if (!bolehKirim((invoice?.status as InvoiceStatus) ?? null)) {
+          throw new BadRequestException(ALASAN_BELUM_BISA_KIRIM);
+        }
+      },
     });
   }
 
+  /**
+   * Dapur mengonfirmasi penerimaan. Tagihan TIDAK lahir di sini lagi -- ia sudah lahir
+   * dan sudah dibayar di `accept()`. Yang terjadi di sini adalah rekonsiliasi:
+   * kekurangan barang dikembalikan sebagai saldo kredit, dan kewajiban setoran ke
+   * tengkulak dicatat sebesar nilai yang benar-benar diterima.
+   */
   complete(caller: AuthenticatedUser, orderId: string, dto: CompleteOrderDto) {
     // Diisi oleh apply, dibaca oleh logNote (keduanya dipanggil sekali, berurutan).
     let koreksiDipangkas = 0;
-    let nomorTagihan = '';
+    let kreditBaru = 0;
     return this.transition(caller, orderId, {
       by: 'dapur',
       from: OrderStatus.DIKIRIM,
@@ -290,22 +389,45 @@ export class OrdersService {
         // Nilai pesanan dikunci ke jumlah yang benar-benar diterima, supaya nilai akhir
         // (laporan, dashboard, batas koreksi sengketa, dasar biaya layanan) langsung benar
         // tanpa rumus tambahan. Nilai seperti saat dipesan tetap bisa diturunkan dari
-        // quantity x unitPrice.
+        // quantity x unitPrice, dan tetap tersimpan beku di tagihannya.
         koreksiDipangkas = terapkanPenerimaan(
           order,
           dto.receivedQuantity,
         ).koreksiDipangkas;
-        terapkanBiayaLayanan(order);
+        // hitungUlang, bukan terapkan: biaya layanan sudah dibebankan saat pesanan
+        // diterima tengkulak, jadi feeChargedAt tidak boleh digeser ke sini -- periode
+        // pengakuan pendapatannya harus tetap periode pesanan itu ditagihkan.
+        hitungUlangBiayaLayanan(order);
 
-        // Tagihan lahir di transaksi yang sama supaya tidak ada pesanan selesai
-        // tanpa tagihan. Murni operasi database: link QRIS diterbitkan terpisah,
-        // di luar transaksi, karena baris pesanan ini sedang terkunci.
-        //
-        // Sengaja TIDAK memanggil assertTidakAdaTunggakan di sini: memblokir
-        // konfirmasi penerimaan membuat utang mustahil dilunasi, karena tagihan
-        // berikutnya hanya lahir setelah pesanan selesai.
-        const tagihan = await buatTagihanPesanan(em, order, this.dueDays);
-        nomorTagihan = tagihan.invoiceNumber;
+        // Urutan lock global sengketa -> pesanan -> tagihan: baris pesanan sudah
+        // dipegang transition(), tagihan dibaca sesudahnya.
+        const invoice = await em.findOne(OrderInvoice, { order: order.id });
+        if (!invoice) {
+          // Mustahil untuk pesanan yang lahir setelah alur prabayar: ship() menolak
+          // pesanan tanpa tagihan lunas, jadi tidak ada pesanan `dikirim` tanpa
+          // tagihan. Gagal terang-terangan, karena melanjutkan berarti tengkulak
+          // tidak pernah dicatat berhak atas setoran apa pun.
+          throw new BadRequestException(
+            'Pesanan ini tidak punya tagihan prabayar, jadi penerimaannya tidak bisa dikonfirmasi. Hubungi Superadmin.',
+          );
+        }
+
+        // Dapur sudah membayar nilai yang DIPESAN di muka. Selisih ke nilai yang
+        // DITERIMA (termasuk selisih biaya layanannya) kembali sebagai saldo kredit,
+        // bukan sebagai refund -- tidak ada integrasi refund gateway. Tagihannya
+        // sendiri tidak diubah: kodenya sudah terbit dan nominalnya sudah dibayar.
+        kreditBaru = await selaraskanKreditPesanan(
+          em,
+          order,
+          invoice,
+          KitchenCreditType.PENERIMAAN_KURANG,
+          `Barang pesanan ${order.orderNumber} diterima ${dto.receivedQuantity} dari ${order.quantity}`,
+        );
+
+        // Kewajiban setoran lahir di SINI, bukan saat tagihan lunas: platform tidak
+        // boleh berutang ke tengkulak atas barang yang belum diterima. Nilainya nilai
+        // yang diterima, bukan goodsAmount tagihan yang beku di nilai pesanan.
+        await catatSetoran(em, invoice, order, nilaiAkhirPesanan(order));
       },
       logNote: (order) => {
         const dipangkas = koreksiDipangkas;
@@ -315,13 +437,34 @@ export class OrdersService {
             ? 'sesuai'
             : `tidak sesuai: ${order.receiptNote}`) +
           `. Nilai akhir ${nilaiAkhirPesanan(order)}, biaya layanan ${order.feeAmount}` +
-          `, tagihan ${nomorTagihan}` +
+          (kreditBaru
+            ? `. Kelebihan bayar ${kreditBaru} dikembalikan sebagai saldo kredit dapur`
+            : '') +
           (dipangkas
             ? `. Koreksi sengketa dipangkas ${dipangkas} karena melebihi nilai yang diterima`
             : '')
         );
       },
     });
+  }
+
+  // Tengkulak tidak pernah diberi nominal tagihan: biaya layanan dan total yang dibayar
+  // dapur bukan informasinya. Yang perlu ia tahu hanya barang sudah boleh dikirim.
+  private notifyPembayaranDiterima(
+    em: EntityManager,
+    order: Order,
+    actorUserId: string,
+  ) {
+    return this.notificationsService.notifyTengkulakPembayaran(
+      em,
+      order,
+      actorUserId,
+      {
+        type: NotificationType.PEMBAYARAN_DITERIMA,
+        title: 'Pembayaran diterima',
+        message: `Dapur sudah melunasi pembayaran pesanan ${order.orderNumber}. Barang sudah bisa dikirim.`,
+      },
+    );
   }
 
   private async createInTransaction(
@@ -361,7 +504,7 @@ export class OrdersService {
 
     const kitchen = await em.findOneOrFail(Kitchen, { id: kitchenId });
     // Tarif biaya layanan dibekukan di sini. Perubahan aturan setelah ini tidak
-    // mengubah pesanan, dan tarif ini tidak pernah dicari ulang saat pesanan selesai.
+    // mengubah pesanan, dan tarif ini tidak pernah dicari ulang sesudahnya.
     const biaya = await resolveBiayaLayanan(em, kitchen.id);
     const order = em.create(Order, {
       orderNumber: await nextOrderNumber(em),
@@ -431,31 +574,13 @@ export class OrdersService {
       { order: order.id },
       { populate: ['changedBy'], orderBy: { changedAt: 'asc' } },
     );
-    // Notifikasi tagihan hanya punya slot relasi `order`, jadi menaut ke halaman ini.
-    // Tanpa ringkasan tagihan di sini, notifikasinya menuntun ke halaman yang tidak
-    // menyebut tagihan sama sekali. Dibaca langsung lewat em: mengimpor PaymentsModule
-    // dari OrdersModule akan membuat siklus modul.
-    const invoice = isDapur
-      ? await this.em.findOne(OrderInvoice, { order: order.id })
-      : null;
+    // Dibaca untuk kedua peran: dapur butuh nominal dan link pembayarannya, tengkulak
+    // butuh statusnya saja untuk tahu barang sudah boleh dikirim. serialize() yang
+    // memisahkan mana yang boleh terlihat oleh siapa.
+    const invoice = await this.findTagihanPesanan(order.id);
 
     return {
-      ...this.serialize(order, { showFee: isDapur }),
-      ...(isDapur
-        ? {
-            tagihan: invoice
-              ? {
-                  id: invoice.id,
-                  invoiceNumber: invoice.invoiceNumber,
-                  status: invoice.status,
-                  totalAmount: Number(invoice.totalAmount),
-                  dueAt: invoice.dueAt,
-                  paymentUrl: invoice.paymentUrl ?? null,
-                  linkExpiresAt: invoice.linkExpiresAt ?? null,
-                }
-              : null,
-          }
-        : {}),
+      ...this.serialize(order, { showFee: isDapur, invoice }),
       timeline: logs.map((log) => ({
         status: log.status,
         note: log.note,
@@ -528,8 +653,13 @@ export class OrdersService {
       );
     });
 
+    // Tagihan ikut dibaca supaya bentuk respons transisi sama dengan daftar dan detail:
+    // frontend mem-parse setiap respons dengan zod, jadi field yang kadang ada kadang
+    // tidak akan jadi error, bukan undefined. Relevan khusus untuk accept(), yang
+    // responsnya adalah tempat pertama tagihan prabayar terlihat.
     return this.serialize(await this.findOrderOrFail(orderId), {
       showFee: isDapurRole(caller),
+      invoice: await this.findTagihanPesanan(orderId),
     });
   }
 
@@ -555,6 +685,28 @@ export class OrdersService {
     }
   }
 
+  /**
+   * Tagihan per pesanan untuk sekumpulan pesanan sekaligus.
+   *
+   * Dibaca langsung lewat `em`: mengimpor PaymentsModule dari OrdersModule akan
+   * membuat siklus modul, sama seperti alasan `buatTagihanPesanan` berbentuk util.
+   */
+  private async tagihanPerPesanan(
+    orderIds: string[],
+  ): Promise<Map<string, OrderInvoice>> {
+    if (orderIds.length === 0) {
+      return new Map();
+    }
+    const invoices = await this.em.find(OrderInvoice, {
+      order: { $in: orderIds },
+    });
+    return new Map(invoices.map((i) => [i.order.id, i]));
+  }
+
+  private findTagihanPesanan(orderId: string) {
+    return this.em.findOne(OrderInvoice, { order: orderId });
+  }
+
   private async findOrderOrFail(orderId: string) {
     const order = await this.em.findOne(
       Order,
@@ -570,7 +722,10 @@ export class OrdersService {
   // Butuh kitchen, tengkulak, product, product.satuan sudah di-populate.
   // showFee hanya true untuk peran dapur: biaya layanan dibebankan ke dapur dan tidak
   // boleh terlihat oleh tengkulak, termasuk pada respons accept/ship yang dipanggil tengkulak.
-  private serialize(order: Order, { showFee }: { showFee: boolean }) {
+  private serialize(
+    order: Order,
+    { showFee, invoice }: { showFee: boolean; invoice?: OrderInvoice | null },
+  ) {
     const kitchen = order.kitchen.getEntity();
     const tengkulak = order.tengkulak.getEntity();
     const product = order.product.getEntity();
@@ -598,6 +753,11 @@ export class OrdersService {
       // Koreksi dari sengketa; nilai akhir yang dihitung di laporan dan dashboard.
       correctionAmount: order.correctionAmount,
       finalPrice: nilaiAkhirPesanan(order),
+      // Status tagihan prabayar, dikirim ke SEMUA peran: tengkulak perlu tahu sudah
+      // dibayar atau belum untuk menyembunyikan tombol Kirim. Hanya statusnya --
+      // nominalnya memuat biaya layanan, dan itu bukan informasi tengkulak.
+      // null berarti pesanan belum diterima tengkulak sehingga belum punya tagihan.
+      invoiceStatus: (invoice?.status as InvoiceStatus) ?? null,
       ...(showFee
         ? {
             // Biaya layanan platform, dibebankan ke dapur di atas nilai barang.
@@ -610,10 +770,28 @@ export class OrdersService {
                   minimum: Number(order.feeMinimum ?? 0),
                 }
               : null,
+            // Yang SEHARUSNYA ditanggung dapur berdasarkan nilai akhir. Berbeda dari
+            // tagihan.totalAmount yang beku di nilai pesanan: selisihnya jadi saldo kredit.
             totalDibayar:
               Math.round(
                 (nilaiAkhirPesanan(order) + Number(order.feeAmount)) * 100,
               ) / 100,
+            // Ringkasan tagihan prabayar, hanya untuk peran dapur.
+            tagihan: invoice
+              ? {
+                  id: invoice.id,
+                  invoiceNumber: invoice.invoiceNumber,
+                  status: invoice.status,
+                  goodsAmount: Number(invoice.goodsAmount),
+                  feeAmount: Number(invoice.feeAmount),
+                  creditApplied: Number(invoice.creditApplied),
+                  totalAmount: Number(invoice.totalAmount),
+                  dueAt: invoice.dueAt,
+                  paidAt: invoice.paidAt ?? null,
+                  paymentUrl: invoice.paymentUrl ?? null,
+                  linkExpiresAt: invoice.linkExpiresAt ?? null,
+                }
+              : null,
           }
         : {}),
       deliveryDate:

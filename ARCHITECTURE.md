@@ -102,7 +102,18 @@ Pesanan dari tender **tidak memotong stok**, karena barangnya disiapkan khusus. 
   menunggu ────────┴──► diproses ──► dikirim ──► selesai
   (dibuat dapur)      (tengkulak    (tengkulak)  (dapur konfirmasi
                        terima)                    penerimaan)
+                          │             ▲             │
+                 TAGIHAN PRABAYAR       │        rekonsiliasi:
+                 lahir di sini          │        selisih → kredit dapur,
+                          │        DIBLOKIR       setoran tengkulak lahir
+                          └──► dapur   kalau
+                               bayar   belum
+                               (QRIS)  lunas
 ```
+
+**Pembayaran PRABAYAR.** Dapur melunasi nilai barang yang dipesan plus biaya layanan
+sebelum tengkulak boleh mengirim. Dana ditahan platform sampai pesanan `selesai`; baru
+di situ kewajiban setoran ke tengkulak lahir, sebesar nilai yang benar-benar diterima.
 
 **Tidak ada `dibatalkan` dan tidak ada `kedaluwarsa`.** Keduanya milik `PermintaanStatus`, bukan pesanan. Terminal state pesanan hanya `selesai` dan `ditolak`.
 
@@ -123,13 +134,15 @@ transition(caller, orderId, { by, from, to, apply?, logNote? })
   └─ notifyOrderStatus(...)                  ← notifikasi (tidak flush)
 ```
 
-Hook `apply` adalah titik sambung yang benar untuk logika per-transisi: `reject()` memakainya untuk mengembalikan stok, `complete()` untuk menulis data penerimaan, menghitung biaya layanan, dan menerbitkan tagihan. Semuanya sudah berada di dalam transaksi dengan lock baris, jadi **jangan lakukan I/O jaringan di dalam `apply`** — itu menahan lock selama berdetik-detik, dan kalau commit gagal setelah panggilan eksternal berhasil, sistem jadi tidak konsisten.
+Hook `apply` adalah titik sambung yang benar untuk logika per-transisi: `reject()` memakainya untuk mengembalikan stok, `accept()` untuk membebankan biaya layanan dan menerbitkan tagihan prabayar, `ship()` untuk menolak pengiriman kalau tagihannya belum lunas, dan `complete()` untuk menulis data penerimaan, merekonsiliasi kelebihan bayar jadi saldo kredit, serta mencatat kewajiban setoran ke tengkulak. Semuanya sudah berada di dalam transaksi dengan lock baris, jadi **jangan lakukan I/O jaringan di dalam `apply`** — itu menahan lock selama berdetik-detik, dan kalau commit gagal setelah panggilan eksternal berhasil, sistem jadi tidak konsisten.
 
 `transition()` **tidak punya retry loop** (berbeda dari `create()` yang mencoba ulang 3x untuk bentrok nomor pesanan). Apa pun di dalam `apply` yang bisa melanggar unique constraint akan muncul sebagai 500 dan menghilangkan transisi itu.
 
 ### Konfirmasi penerimaan
 
 `complete()` adalah transisi paling padat. Dapur mengirim `receivedQuantity` (boleh 0), `condition` (`sesuai` / `tidak_sesuai`), dan `note` (wajib kalau tidak sesuai). Validasinya: jumlah diterima tidak boleh melebihi jumlah pesanan, dan beda jumlah tidak boleh ditandai `sesuai`.
+
+Ia **tidak lagi menerbitkan tagihan** — tagihannya sudah lahir dan sudah dibayar di `accept()`. Yang terjadi di sini adalah rekonsiliasi: nilai pesanan dikunci ke jumlah yang diterima, biaya layanan dihitung ulang (tanpa menggeser `feeChargedAt`), selisih kelebihan bayar dicatat sebagai saldo kredit dapur, dan kewajiban setoran ke tengkulak dibuat sebesar nilai yang diterima.
 
 ---
 
@@ -172,6 +185,52 @@ Dapur buka OrderDispute (reason: jumlah_kurang | kualitas_buruk | barang_salah |
 
 Karena sengketa boleh dibuka pada pesanan berstatus `dikirim` **maupun** `selesai`, koreksi bisa diambil terhadap nilai yang dipesan lalu barangnya diterima kurang. `terapkanPenerimaan()` memangkas koreksi lama ke nilai yang benar-benar diterima, supaya kekurangan tidak terpotong dua kali — dan pemangkasannya dicatat di riwayat status.
 
+### Alur uang: prabayar, kredit, setoran
+
+```
+accept()   Tagihan prabayar lahir — nilainya BEKU selamanya
+           goodsAmount = quantity × unitPrice        ← nilai yang DIPESAN
+           feeAmount   = hitungBiayaLayanan(goodsAmount, snapshot tarif)
+           creditApplied = min(saldo kredit dapur, goodsAmount + feeAmount)
+           totalAmount = goodsAmount + feeAmount − creditApplied
+           status      = lunas kalau totalAmount ≤ 0, kalau tidak menunggu_pembayaran
+             │
+             ├─ POST /payments/tagihan/:id/link  → QRIS (di luar transaksi)
+             └─ webhook payment.completed        → status lunas
+
+ship()     Ditolak kalau tagihan belum `lunas`
+
+complete() Rekonsiliasi — tagihan TIDAK diubah
+           kredit = (goodsAmount + feeAmount tagihan)
+                  − (nilaiAkhirPesanan + feeAmount pesanan)
+                  − kredit yang sudah pernah diberikan atas pesanan ini
+           setoran tengkulak = nilaiAkhirPesanan (nilai yang DITERIMA)
+```
+
+**Tagihan beku sejak lahir.** Ia tidak pernah dihitung ulang — tidak oleh penerimaan yang
+kurang, tidak oleh koreksi sengketa. Keduanya terjadi setelah dapur membayar, jadi
+selisihnya diselesaikan sebagai entri `KitchenCreditEntry`, bukan dengan mengubah angka
+yang kodenya sudah terbit dan sudah dibayar. Konsekuensinya: `invoice.goodsAmount` selalu
+nilai yang **dipesan**, berbeda dari `order.totalPrice` yang ditulis ulang ke nilai yang
+**diterima** saat pesanan selesai.
+
+**Kredit dapur adalah buku besar beralur entri, bukan kolom saldo.** Saldo = `SUM(amount)`,
+positif masuk, negatif terpakai. Jenis entri (`penerimaan_kurang`, `koreksi_sengketa`,
+`potong_tagihan`) menerangkan **sebab**; tandanya yang menerangkan **arah** — karena itu
+`potong_tagihan` muncul negatif saat memotong tagihan dan positif saat potongan itu
+dikembalikan karena tagihannya dibatalkan Superadmin. Tidak ada refund gateway: kelebihan
+bayar hanya kembali sebagai potongan tagihan pesanan berikutnya.
+
+Rumus kredit sengaja berbentuk *selisih dikurangi yang sudah diberikan*
+(`kreditRekonsiliasi` di `src/payments/kredit.util.ts`). Itulah yang membuatnya aman
+dipanggil dari dua jalur — penerimaan kurang di `complete()` dan koreksi sengketa di
+`resolve()` — dalam urutan apa pun, tanpa satu kekurangan dikredit dua kali.
+
+**Urutan lock global: sengketa → pesanan → dapur → tagihan.** Baris dapur dikunci di
+`buatTagihanPesanan` sebelum saldo kredit dibaca untuk dipakai; tanpa itu dua pesanan yang
+diterima bersamaan memakai kredit yang sama dua kali. Buku besar kredit sendiri tidak
+pernah dikunci — ia hanya pernah disisipkan.
+
 ### Biaya layanan platform
 
 Pendapatan PanenHub: biaya **di atas** nilai barang, dibebankan ke dapur, tidak terlihat tengkulak.
@@ -187,14 +246,19 @@ BiayaLayananRule (dikelola Superadmin)
         ▼
 Order.feeRule / feeType / feeValue / feeMinimum   ← SNAPSHOT, dibekukan
         │
-        │  saat pesanan selesai: hitungBiayaLayanan(nilaiAkhir, snapshot)
+        │  saat pesanan DITERIMA tengkulak: hitungBiayaLayanan(nilaiPesanan, snapshot)
         ▼
-Order.feeAmount, feeChargedAt
+Order.feeAmount, feeChargedAt      ← dasar periode laporan pendapatan
+        │
+        │  saat pesanan selesai / sengketa diputus:
+        │  hitungUlangBiayaLayanan() — feeChargedAt TIDAK digeser
+        ▼
+Order.feeAmount mengikuti nilai akhir; selisihnya jadi kredit dapur
 ```
 
 Dua invarian yang menjaga kebenaran historis:
 
-1. **Tarif tidak pernah dicari ulang.** Perhitungan saat pesanan selesai dan perhitungan ulang setelah sengketa keduanya memakai kolom snapshot di baris pesanan. Mengubah aturan tidak mengubah pesanan yang sudah ada.
+1. **Tarif tidak pernah dicari ulang.** Perhitungan saat pesanan diterima dan perhitungan ulang setelah penerimaan/sengketa semuanya memakai kolom snapshot di baris pesanan. Mengubah aturan tidak mengubah pesanan yang sudah ada.
 2. **Aturan yang sudah dipakai pesanan tidak bisa dihapus**, hanya dinonaktifkan — supaya pesanan lama tetap punya jejak tarifnya. Respons daftar aturan membawa `orderCount` agar UI bisa menonaktifkan tombol hapus.
 
 Biaya dibulatkan ke **rupiah bulat** (QRIS tidak menerima sen), diberi batas bawah `minimumFee`, dan di-cap pada nilai barangnya sendiri. Batas bawah itu ada karena gateway memungut 0,7% + Rp 300 yang diserap platform: tanpa minimum, pesanan di bawah ~Rp 16.830 bermargin negatif.
@@ -203,7 +267,13 @@ Katalog dapur menampilkan **harga bruto** (sudah termasuk biaya) lewat `hargaKat
 
 ### Apa yang belum ada
 
-Tidak ada keranjang, tidak ada baris item pesanan (satu pesanan = satu produk), tidak ada ongkos kirim. "Nilai barang di luar ongkos kirim" di spesifikasi karena itu sama dengan seluruh nilai pesanan. Pembayaran, tagihan, dan setoran ke tengkulak sedang dikerjakan — lihat `docs/superpowers/plans/`.
+Tidak ada keranjang, tidak ada baris item pesanan (satu pesanan = satu produk), tidak ada ongkos kirim. "Nilai barang di luar ongkos kirim" di spesifikasi karena itu sama dengan seluruh nilai pesanan.
+
+Khusus alur prabayar, tiga hal yang **sengaja** belum ada:
+
+- **Tidak ada auto-batal** untuk tagihan prabayar yang lewat jatuh tempo. Pesanannya tetap di `diproses` selamanya; yang terjadi hanya notifikasi `tagihan_jatuh_tempo` dan blokir pengadaan baru lewat `assertTidakAdaTunggakan`. Pembatalannya manual oleh Superadmin.
+- **Tidak ada jalur refund.** Kelebihan bayar hanya kembali sebagai saldo kredit, dan saldo itu tidak bisa dicairkan — hanya memotong tagihan berikutnya.
+- **Tidak ada pembebasan dana untuk pesanan yang mandek di `dikirim`.** Uangnya sudah di platform tapi setoran tengkulak baru lahir saat pesanan `selesai`, jadi pesanan yang tidak pernah dikonfirmasi penerimaannya menggantung sebagai tagihan lunas tanpa setoran. Terlihat di laporan; penyelesaiannya lewat sengketa atau campur tangan Superadmin.
 
 ---
 
@@ -218,7 +288,8 @@ Tidak ada keranjang, tidak ada baris item pesanan (satu pesanan = satu produk), 
 | `products` | Produk tengkulak, stok, `StockMovement` (ledger append-only), peringatan stok menipis. Dua controller: `/products` (tengkulak) dan `/catalog` (dapur). |
 | `orders` | Entity `Order`, state machine, `order_status_log`, nomor `PO-YYMM-NNN`, util nilai & biaya. |
 | `permintaan` | Open tender: `Permintaan` + `Penawaran`, nomor `PR-YYMM-NNN`, lazy sweep kedaluwarsa. |
-| `disputes` | Sengketa pesanan: percakapan, usulan, eskalasi, putusan Superadmin, koreksi nilai. |
+| `disputes` | Sengketa pesanan: percakapan, usulan, eskalasi, putusan Superadmin, koreksi nilai (efek uangnya jadi kredit dapur). |
+| `payments` | Tagihan prabayar per pesanan, klien & webhook Sumopod, buku besar kredit dapur, kewajiban setoran tengkulak. |
 | `biaya-layanan` | Aturan biaya layanan (CRUD Superadmin) + laporan pendapatan platform. |
 | `notifications` | Notifikasi in-app. Entity hanya punya slot relasi `order` dan `product`. |
 | `reports`, `dashboard` | Laporan per peran. **Superadmin tidak punya akses keduanya** — laporan platform ada di `biaya-layanan`. |
@@ -235,6 +306,8 @@ Modul **tidak** saling mengimpor untuk berbagi logika domain. Pola yang dipakai 
 requireCallerKitchen(em, userId)          getOrCreateTengkulakProfile(em, user)
 recordStockMovement(em, product, ...)     expireOverduePermintaan(em)
 resolveBiayaLayanan(em, kitchenId)        availableStock(product)
+buatTagihanPesanan(em, order, dueDays)    catatSetoran(em, invoice, order, amount)
+selaraskanKreditPesanan(em, ...)          assertTidakAdaTunggakan(em, kitchenId)
 ```
 
 Satu-satunya modul yang diekspor dan di-inject lintas modul adalah `NotificationsModule`, `StorageModule`, `EmailModule`, `UsersModule`, dan `FilesModule`.

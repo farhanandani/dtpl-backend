@@ -33,7 +33,7 @@ npx eslint src/path/yang/kamu/ubah.ts        # tanpa --fix
 
 **`pnpm migration:up` / `migration:create` — serahkan ke pemilik repo, jangan jalankan sendiri.** Tulis berkas migration-nya, lalu minta dia menjalankannya dan konfirmasi.
 
-**`pnpm test` sudah merah sebelum perubahan apa pun.** Baseline: `Test Suites: 17 failed, 8 passed` / `Tests: 2 failed, 78 passed`. Jangan pernah mengklaim "semua tes hijau" — klaim yang benar adalah *"spec baru lolos dan jumlah kegagalan tidak melebihi baseline"*. Ukur ulang baseline-nya kalau ragu.
+**`pnpm test` sudah merah sebelum perubahan apa pun.** Baseline per 2026-11-02: `Test Suites: 17 failed, 15 passed` / `Tests: 2 failed, 164 passed`. Jangan pernah mengklaim "semua tes hijau" — klaim yang benar adalah *"spec baru lolos dan jumlah kegagalan tidak melebihi baseline"*. Ukur ulang baseline-nya kalau ragu.
 
 ## Batasan yang membentuk cara kerja di repo ini
 
@@ -41,7 +41,7 @@ npx eslint src/path/yang/kamu/ubah.ts        # tanpa --fix
 
 MikroORM 7 adalah **ESM murni** (`"type": "module"`, tanpa build CJS) sementara jest berjalan CommonJS lewat ts-jest. Akibatnya **setiap spec yang mengimpor `@mikro-orm/core`, langsung maupun transitif lewat entity atau service, gagal parse** dengan `SyntaxError: Unexpected token 'export'`. Itulah 17 suite yang gagal di baseline.
 
-Konsekuensi praktisnya: **taruh logika keputusan di `*.util.ts` yang tidak mengimpor entity atau `@mikro-orm/core`, dan uji di situ.** Semua suite yang lolos mengikuti pola ini — `src/dashboard/dashboard-period.util.spec.ts`, `src/products/low-stock.util.spec.ts`, `src/permintaan/tender.util.spec.ts`, `src/biaya-layanan/biaya-layanan.util.spec.ts`, `src/orders/order-fee.util.spec.ts`, plus spec validasi DTO.
+Konsekuensi praktisnya: **taruh logika keputusan di `*.util.ts` yang tidak mengimpor entity atau `@mikro-orm/core`, dan uji di situ.** Semua suite yang lolos mengikuti pola ini — `src/dashboard/dashboard-period.util.spec.ts`, `src/products/low-stock.util.spec.ts`, `src/permintaan/tender.util.spec.ts`, `src/biaya-layanan/biaya-layanan.util.spec.ts`, `src/orders/order-fee.util.spec.ts`, `src/payments/kredit.util.spec.ts`, `src/payments/setoran-adjust.util.spec.ts`, plus spec validasi DTO.
 
 Service dan controller diverifikasi dengan `pnpm build` + pemeriksaan manual lewat Swagger/curl. Util yang butuh `em` (mis. `requireCallerKitchen`, `resolveBiayaLayanan`) tetap boleh ada — hanya tidak bisa di-unit-test.
 
@@ -119,7 +119,11 @@ Lihat **`ARCHITECTURE.md`** untuk model domain, alur pesanan, model uang, dan pe
 
 ## Rencana kerja yang sedang berjalan
 
-`docs/superpowers/plans/` berisi implementation plan per task yang siap dieksekusi. Yang aktif: `2026-10-31-tagihan-qris-dan-setoran.md` (tagihan QRIS Sumopod, webhook, blokir tunggakan, setoran tengkulak). Baca itu dulu sebelum menyentuh `src/payments/`.
+`docs/superpowers/plans/` berisi implementation plan per task yang siap dieksekusi.
+
+⚠️ **`2026-10-31-tagihan-qris-dan-setoran.md` sudah SEBAGIAN TIDAK BERLAKU.** Alur pembayaran sudah dibalik dari pascabayar jadi **prabayar**: tagihan lahir di `accept()` (bukan `complete()`), `ship()` menolak pesanan yang belum lunas, kelebihan bayar jadi saldo kredit dapur (`kitchen_credit_entry`), setoran tengkulak lahir saat pesanan `selesai`, dan pembatasan "sengketa hanya sebelum link terbit" sudah dicabut.
+
+Sebelum menyentuh `src/payments/`, `src/orders/orders.service.ts`, atau `src/disputes/`, baca **`docs/HANDOFF-FRONTEND-prabayar-kredit.md`** dan bagian "Alur uang" di `ARCHITECTURE.md`.
 
 ## Frontend
 

@@ -57,7 +57,7 @@ export class BiayaLayananController {
     summary: 'Tarif biaya layanan yang berlaku untuk dapur pemanggil',
     description:
       'Dipakai untuk pratinjau biaya sebelum pesanan dibuat. Nilai yang mengikat tetap ' +
-      'dihitung server saat pesanan dibuat dan saat pesanan selesai.',
+      'dihitung server saat pesanan dibuat dan saat pesanan diterima tengkulak.',
   })
   berlaku(@CurrentUser() caller: AuthenticatedUser) {
     return this.biayaLayananService.berlakuUntukPemanggil(caller);

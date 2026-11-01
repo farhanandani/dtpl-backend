@@ -1,6 +1,5 @@
 import { Injectable } from '@nestjs/common';
 import { EntityManager } from '@mikro-orm/core';
-import { OrderStatus } from '@App/enum/order-status.enum';
 import { InvoiceStatus } from '@App/enum/invoice-status.enum';
 import { SetoranStatus } from '@App/enum/setoran-status.enum';
 import {
@@ -28,9 +27,21 @@ export class PendapatanService {
    * Ringkasan pendapatan platform untuk Superadmin: angka agregat per dapur dan per
    * periode, tanpa isi pesanan.
    *
-   * Dasar waktunya fee_charged_at (saat pesanan selesai dan biaya dibebankan), bukan
-   * created_at, karena pendapatan diperoleh saat pesanan selesai. Hanya pesanan selesai
-   * yang dihitung; pesanan ditolak tidak pernah punya fee_charged_at.
+   * Dasar waktunya `fee_charged_at`: saat pesanan DITERIMA tengkulak dan tagihan
+   * prabayarnya lahir. Bukan `created_at`, karena pendapatan baru timbul setelah
+   * tengkulak menerima pesanannya.
+   *
+   * **Status pesanan sengaja TIDAK difilter.** Dulu, saat tagihan lahir di
+   * `complete()`, `status = 'selesai'` dan `fee_charged_at IS NOT NULL` adalah hal
+   * yang sama. Sejak prabayar keduanya berpisah, dan memfilter status merusak laporan
+   * dua arah: pesanan yang diterima akhir Oktober lalu selesai awal November akan
+   * MUNCUL BELAKANGAN di laporan Oktober yang sudah ditutup, dan pesanan yang dibayar
+   * tapi mandek di `dikirim` tidak akan pernah terhitung meski dapurnya sudah ditagih.
+   *
+   * `fee_charged_at IS NOT NULL` -- yang sudah tersirat oleh filter rentang tanggal --
+   * adalah predikat yang benar: ia berarti tepat "biaya layanannya sudah ditagihkan".
+   * Pesanan `ditolak` tidak pernah punya nilai itu, karena penolakan hanya mungkin
+   * dari `menunggu`, sebelum biaya dibebankan.
    */
   async ringkasan(query: PendapatanQueryDto) {
     const period = resolvePeriod(query);
@@ -59,9 +70,14 @@ export class PendapatanService {
         granularity: period.granularity,
       },
       total: {
+        // Pesanan yang biaya layanannya ditagihkan di periode ini -- yaitu yang
+        // DITERIMA tengkulak di periode ini, berapa pun status pesanannya sekarang.
         orderCount: total.orderCount,
         nilaiBarang: Math.round(total.nilaiBarang * 100) / 100,
-        // Biaya layanan yang DITAGIHKAN ke dapur dari pesanan selesai di periode ini.
+        // Biaya layanan yang DITAGIHKAN ke dapur di periode ini. Mengikuti nilai akhir
+        // pesanan, jadi masih bisa turun kalau barangnya diterima kurang atau sengketa
+        // mengoreksinya -- tanpa pindah periode, karena fee_charged_at tidak digeser.
+        // Angka yang BEKU di tagihan ada di `realisasi`.
         biayaLayanan: Math.round(total.biayaLayanan * 100) / 100,
       },
       // Angka yang sudah TEREALISASI: hanya dari tagihan yang benar-benar lunas,
@@ -158,8 +174,7 @@ export class PendapatanService {
               COALESCE(SUM(o.fee_amount), 0) AS biayaLayanan
          FROM orders o
          JOIN kitchen k ON k.id = o.kitchen_id
-        WHERE o.status = ?
-          AND o.fee_charged_at >= ?
+        WHERE o.fee_charged_at >= ?
           AND o.fee_charged_at < ?
           ${kitchenId ? 'AND o.kitchen_id = ?' : ''}
         GROUP BY o.kitchen_id, k.name
@@ -188,8 +203,7 @@ export class PendapatanService {
               COALESCE(SUM(${NILAI_AKHIR}), 0) AS nilaiBarang,
               COALESCE(SUM(o.fee_amount), 0) AS biayaLayanan
          FROM orders o
-        WHERE o.status = ?
-          AND o.fee_charged_at >= ?
+        WHERE o.fee_charged_at >= ?
           AND o.fee_charged_at < ?
           ${kitchenId ? 'AND o.kitchen_id = ?' : ''}
         GROUP BY bucket`,
@@ -197,7 +211,7 @@ export class PendapatanService {
     );
 
     const byBucket = new Map(rows.map((row) => [row.bucket, row]));
-    // Periode tanpa pesanan selesai tetap muncul sebagai 0 supaya grafik tidak bolong.
+    // Periode tanpa pesanan yang ditagihkan tetap muncul sebagai 0 supaya grafik tidak bolong.
     return periodBuckets(period).map((bucket) => {
       const row = byBucket.get(bucket);
       return {
@@ -210,7 +224,7 @@ export class PendapatanService {
   }
 
   private params(period: DashboardPeriod, kitchenId?: string): unknown[] {
-    const params: unknown[] = [OrderStatus.SELESAI, period.from, period.to];
+    const params: unknown[] = [period.from, period.to];
     if (kitchenId) {
       params.push(kitchenId);
     }

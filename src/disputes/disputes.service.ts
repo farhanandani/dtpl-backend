@@ -15,11 +15,14 @@ import {
   OpenDisputeDto,
 } from './dto/dispute.dto';
 import { Order } from '@App/orders/entities/order.entity';
-import { hitungUlangBiayaLayanan } from '@App/orders/order-fee.util';
 import {
-  assertSengketaMasihBoleh,
-  sinkronkanTagihan,
-} from '@App/payments/sync-invoice.util';
+  hitungUlangBiayaLayanan,
+  nilaiAkhirPesanan,
+} from '@App/orders/order-fee.util';
+import { selaraskanKreditPesanan } from '@App/payments/credit-ledger.util';
+import { selaraskanSetoran } from '@App/payments/create-setoran.util';
+import { OrderInvoice } from '@App/payments/entities/order-invoice.entity';
+import { KitchenCreditType } from '@App/enum/kitchen-credit-type.enum';
 import { Kitchen } from '@App/kitchen/entities/kitchen.entity';
 import { Tengkulak } from '@App/tengkulak/entities/tengkulak.entity';
 import { User } from '@App/users/entities/user.entity';
@@ -198,9 +201,11 @@ export class DisputesService {
           'Sengketa hanya bisa diajukan untuk pesanan berstatus Dikirim atau Selesai',
         );
       }
-      // QRIS yang sudah terbit tidak bisa dicabut, jadi nilai tagihan tidak boleh
-      // bergerak lagi setelah itu.
-      await assertSengketaMasihBoleh(em, order.id);
+      // TIDAK ada lagi pembatasan "sengketa hanya sebelum kode pembayaran terbit".
+      // Dengan alur prabayar, kode pembayaran SELALU terbit sebelum barang datang,
+      // jadi aturan itu akan mematikan sengketa sepenuhnya. Nilai tagihan tetap aman
+      // karena ia memang tidak pernah lagi diubah: koreksi sengketa kini berujung
+      // pada saldo kredit dapur, bukan pada pengurangan tagihan.
       const unresolved = await em.count(OrderDispute, {
         order: order.id,
         status: { $ne: DisputeStatus.SELESAI },
@@ -583,24 +588,57 @@ export class DisputesService {
         Math.round((Number(ctx.order.correctionAmount) + result.amount) * 100) /
         100;
       // Biaya layanan mengikuti nilai akhir pesanan, jadi ikut dihitung ulang dengan
-      // tarif yang sudah dibekukan pada pesanan. Pesanan yang masih dikirim belum
-      // dibebani biaya, jadi tidak perlu disentuh.
-      if (ctx.order.status === OrderStatus.SELESAI) {
+      // tarif yang sudah dibekukan pada pesanan. Dibebankan sejak pesanan DITERIMA
+      // tengkulak (alur prabayar), jadi patokannya feeChargedAt -- bukan status
+      // `selesai` seperti pada alur pascabayar dulu, yang kini melewatkan seluruh
+      // sengketa atas pesanan berstatus `dikirim`.
+      if (ctx.order.feeChargedAt) {
         hitungUlangBiayaLayanan(ctx.order);
       }
+      await this.terapkanEfekUang(ctx);
     }
     ctx.dispute.status = DisputeStatus.SELESAI;
-    // Tagihan mengikuti nilai pesanan selama belum diterbitkan linknya, dan ikut
-    // jadi bisa dibayar begitu sengketa terakhir pada pesanan itu selesai.
-    // Id sengketa ini dikecualikan karena hitungannya query database: di DB ia
-    // masih berstatus belum selesai sampai transaksinya commit.
-    // Urutan lock: sengketa -> pesanan (keduanya sudah dipegang mutate()) -> tagihan.
-    await sinkronkanTagihan(ctx.em, ctx.order, ctx.dispute.id);
     ctx.dispute.resolution = result.resolution;
     ctx.dispute.correctionAmount = result.amount;
     ctx.dispute.resolutionNote = result.note;
     ctx.dispute.resolvedBySuperadmin = result.bySuperadmin;
     ctx.dispute.resolvedAt = new Date();
+  }
+
+  /**
+   * Efek uang dari koreksi nilai sengketa.
+   *
+   * Tagihan TIDAK diturunkan. Dengan alur prabayar, setiap pesanan yang bisa disengketakan
+   * (`dikirim` atau `selesai`) sudah melewati gerbang `ship()` yang menuntut tagihannya
+   * lunas -- jadi uangnya sudah masuk dan kodenya sudah terbit. Yang bisa dilakukan
+   * adalah mengembalikan selisihnya sebagai saldo kredit dapur, dan menahan agar
+   * platform tidak menyetor ke tengkulak lebih dari nilai barang yang sah.
+   *
+   * `correctionAmount` tetap ditulis ke pesanan: laporan dan dashboard memakainya
+   * sebagai definisi nilai akhir.
+   *
+   * Urutan lock: sengketa -> pesanan (keduanya sudah dipegang `mutate()`) -> tagihan.
+   */
+  private async terapkanEfekUang(ctx: MutationContext) {
+    const invoice = await ctx.em.findOne(OrderInvoice, {
+      order: ctx.order.id,
+    });
+    // Pesanan lama dari sebelum alur prabayar bisa belum punya tagihan. Tidak ada
+    // yang bisa dikembalikan, dan koreksinya tetap tercatat di pesanan.
+    if (!invoice) {
+      return;
+    }
+
+    await selaraskanKreditPesanan(
+      ctx.em,
+      ctx.order,
+      invoice,
+      KitchenCreditType.KOREKSI_SENGKETA,
+      `Koreksi sengketa pesanan ${ctx.order.orderNumber}`,
+    );
+    // Setoran baru ada kalau pesanannya sudah selesai; untuk pesanan `dikirim` ini
+    // no-op, dan nilai setorannya nanti dihitung dari nilai akhir yang sudah terkoreksi.
+    await selaraskanSetoran(ctx.em, invoice, nilaiAkhirPesanan(ctx.order));
   }
 
   private addEntry(

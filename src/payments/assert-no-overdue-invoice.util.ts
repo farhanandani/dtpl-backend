@@ -17,8 +17,13 @@ function formatRupiah(nilai: number): string {
  * pemilihannya pasti gagal di ujung.
  *
  * **Jangan dipasang di `complete()`, `disputes.open()`, atau transisi tengkulak
- * mana pun.** Memblokir `complete()` membuat utang mustahil dilunasi: tagihan
- * berikutnya hanya lahir setelah pesanan selesai.
+ * mana pun.** Alasannya berubah sejak alur jadi prabayar, tapi kesimpulannya sama.
+ * Tagihan pesanan ini sendiri sudah pasti lunas di titik `complete()` -- `ship()`
+ * menuntutnya -- jadi tunggakan yang terdeteksi di situ selalu milik pesanan LAIN, dan
+ * memblokir konfirmasi penerimaan tidak membantu menagihnya sama sekali: ia hanya
+ * menahan barang yang sudah di tangan dapur, menunda kewajiban setoran ke tengkulak
+ * yang sudah mengirim, dan menahan saldo kredit yang justru bisa dipakai melunasi
+ * tagihan lain.
  *
  * Sengaja membaca tanpa lock. Satu race yang lolos hanya berarti satu pesanan
  * tambahan sempat masuk, sementara mengambil lock di sini menambah urutan

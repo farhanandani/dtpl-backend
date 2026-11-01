@@ -196,6 +196,30 @@ export class NotificationsService {
     });
   }
 
+  /**
+   * Memberi tahu TENGKULAK bahwa pembayaran prabayar dapur sudah masuk sehingga barang
+   * sudah boleh dikirim.
+   *
+   * Isi pesan disusun pemanggil, tapi dengan satu batasan keras: **tanpa nominal apa
+   * pun**. Tengkulak tidak boleh melihat biaya layanan maupun total yang dibayar dapur,
+   * dan tagihan prabayar memuat keduanya. Yang perlu ia ketahui hanya "sudah dibayar".
+   *
+   * Sama seperti notifikasi lain: dipanggil di dalam transaksi, tidak flush.
+   */
+  async notifyTengkulakPembayaran(
+    em: EntityManager,
+    order: Order,
+    actorUserId: string,
+    content: { type: NotificationType; title: string; message: string },
+  ): Promise<void> {
+    const ctx = await this.loadOrderContext(em, order);
+    this.createFor(em, this.tengkulakUserIds(ctx.tengkulak), actorUserId, {
+      ...content,
+      order,
+      product: ctx.product,
+    });
+  }
+
   // Perkembangan sengketa pesanan, untuk pihak yang disebut di `to`. Isi pesan disusun pemanggil.
   // Sama seperti notifikasi pesanan: dipanggil di dalam transaksi, tidak flush.
   async notifyDispute(

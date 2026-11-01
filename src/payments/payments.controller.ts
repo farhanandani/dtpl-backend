@@ -26,8 +26,10 @@ import type { AuthenticatedUser } from '@App/common/decorators/current-user.deco
 import { UserRole } from '@App/enum/role.enum';
 import { PaymentsService } from './payments.service';
 import { SetoranService } from './setoran.service';
+import { KreditService } from './kredit.service';
 import { BatalkanTagihanDto, ListTagihanQueryDto } from './dto/payments.dto';
 import { ListSetoranQueryDto, TandaiTransferDto } from './dto/setoran.dto';
+import { ListKreditQueryDto } from './dto/kredit.dto';
 
 /**
  * Endpoint webhook gateway: `POST /api/billing/webhook/sumopod`.
@@ -99,8 +101,8 @@ export class PaymentsController {
   @ApiOperation({
     summary: 'Terbitkan atau perbarui kode pembayaran QRIS',
     description:
-      'Ditolak kalau tagihan masih ditahan karena sengketa, sudah lunas, sudah dibatalkan, atau bernilai 0. ' +
-      'Setelah kode diterbitkan, sengketa baru atas pesanan itu tidak bisa diajukan lagi.',
+      'Ditolak kalau tagihan sudah lunas, sudah dibatalkan, atau bernilai 0 (mis. tertutup penuh saldo kredit, yang langsung ditandai lunas). ' +
+      'Nominalnya beku sejak tagihan lahir, jadi kode bisa diterbitkan ulang berkali-kali tanpa mengubah apa pun, dan sengketa tetap bisa diajukan setelahnya.',
   })
   terbitkanLink(
     @CurrentUser() caller: AuthenticatedUser,
@@ -156,5 +158,31 @@ export class SetoranController {
     @Body() dto: TandaiTransferDto,
   ) {
     return this.setoranService.tandaiTransfer(caller, setoranId, dto);
+  }
+}
+
+/**
+ * Saldo kredit dapur: kelebihan bayar prabayar yang otomatis memotong tagihan pesanan
+ * berikutnya. Dapur melihat buku besarnya sendiri, Superadmin bisa memfilter per dapur.
+ */
+@ApiBearerAuth()
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Controller('payments/kredit')
+export class KreditController {
+  constructor(private readonly kreditService: KreditService) {}
+
+  @Get()
+  @Roles(UserRole.AKUNTAN_DAPUR, UserRole.KEPALA_DAPUR, UserRole.ADMIN)
+  @ApiOperation({
+    summary: 'Saldo dan riwayat kredit dapur (paginated)',
+    description:
+      'Saldo adalah jumlah seluruh entri: positif kredit masuk, negatif kredit terpakai. ' +
+      'Untuk Superadmin, `saldo` bernilai null kecuali `kitchenId` diisi -- menjumlahkan kredit lintas dapur tidak berarti apa pun.',
+  })
+  findAll(
+    @CurrentUser() caller: AuthenticatedUser,
+    @Query() query: ListKreditQueryDto,
+  ) {
+    return this.kreditService.findAll(caller, query);
   }
 }

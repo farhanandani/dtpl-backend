@@ -36,17 +36,20 @@ export const Order = defineEntity({
     // Biaya layanan platform. Aturan dan tarifnya dibekukan saat pesanan dibuat, jadi
     // perubahan aturan tidak mengubah pesanan yang sudah ada. feeRule hanya jejak asal;
     // perhitungan selalu memakai feeType/feeValue di baris ini, tidak pernah dicari ulang.
-    // feeAmount baru terisi saat pesanan selesai, dan dihitung ulang kalau sengketa
-    // mengoreksi nilai. Selama tagihan masih ditahan, nilainya masih boleh berubah;
-    // setelah tagihan diterbitkan, nilai ini dibekukan bersama tagihannya.
+    // feeAmount terisi saat tengkulak MENERIMA pesanan (bersamaan dengan lahirnya
+    // tagihan prabayar), lalu dihitung ulang kalau barang diterima kurang atau sengketa
+    // mengoreksi nilai. Angka di baris ini karena itu MENGIKUTI nilai akhir dan bisa
+    // berubah; yang beku adalah salinannya di order_invoice.fee_amount, yaitu yang
+    // benar-benar ditagihkan. Selisih keduanya kembali ke dapur sebagai saldo kredit.
     feeRule: () =>
       p.manyToOne(BiayaLayananRule).nullable().deleteRule('set null').ref(),
     feeType: p.enum(() => BiayaLayananType).nullable(),
     feeValue: p.decimal('number').precision(15).scale(2).nullable(),
     feeMinimum: p.decimal('number').precision(15).scale(2).nullable(),
     feeAmount: p.decimal('number').precision(15).scale(2).default(0),
-    // Saat biaya layanan dibebankan (pesanan selesai). Dasar periode laporan pendapatan,
-    // karena updatedAt bergeser setiap pesanan disentuh.
+    // Saat biaya layanan dibebankan (pesanan diterima tengkulak). Dasar periode laporan
+    // pendapatan, karena updatedAt bergeser setiap pesanan disentuh. Tidak pernah
+    // digeser oleh perhitungan ulang -- lihat hitungUlangBiayaLayanan.
     feeChargedAt: p.datetime().nullable(),
     createdBy: () => p.manyToOne(User).nullable().deleteRule('set null').ref(),
     // Diisi kalau pesanan terbentuk dari penawaran terpilih atas permintaan dapur (SCM#38).

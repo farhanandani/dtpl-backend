@@ -28,7 +28,7 @@ export function toKandidat(rule: BiayaLayananRule): KandidatAturan {
  * Aturan biaya layanan yang berlaku untuk sebuah dapur saat ini.
  *
  * Dipanggil tepat sekali, yaitu ketika pesanan dibuat; hasilnya dibekukan ke pesanan.
- * Jangan dipanggil lagi saat pesanan selesai atau saat sengketa diselesaikan, karena
+ * Jangan dipanggil lagi saat pesanan diterima, selesai, atau saat sengketa diselesaikan, karena
  * perubahan aturan tidak boleh mengubah pesanan yang sudah ada.
  *
  * Fungsi ini sengaja berbentuk util yang menerima `em` (seperti requireCallerKitchen
