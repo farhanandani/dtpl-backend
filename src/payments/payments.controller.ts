@@ -30,18 +30,22 @@ import { BatalkanTagihanDto, ListTagihanQueryDto } from './dto/payments.dto';
 import { ListSetoranQueryDto, TandaiTransferDto } from './dto/setoran.dto';
 
 /**
- * Endpoint webhook gateway. Sengaja TANPA JwtAuthGuard: yang memanggil adalah
- * Sumopod, bukan pengguna. Otentikasinya lewat tanda tangan di dalam body, dan
- * ThrottlerGuard membatasi penyalahgunaan dari luar.
+ * Endpoint webhook gateway: `POST /api/billing/webhook/sumopod`.
  *
- * Dipisah ke controller sendiri supaya tidak ada guard tingkat kelas yang perlu
- * dikecualikan untuk satu route.
+ * Sengaja TANPA JwtAuthGuard: yang memanggil adalah Sumopod, bukan pengguna.
+ * Otentikasinya lewat tanda tangan di dalam body, dan ThrottlerGuard membatasi
+ * penyalahgunaan dari luar. Dipisah ke controller sendiri supaya tidak ada guard
+ * tingkat kelas yang perlu dikecualikan untuk satu route.
+ *
+ * Prefix `api/billing` ditulis literal karena aplikasi ini tidak memakai
+ * setGlobalPrefix -- seluruh endpoint lain ada di root (`/orders`, `/catalog`).
+ * Path ini dipatok dari luar: ia yang didaftarkan di dashboard Sumopod.
  */
-@Controller('payments')
+@Controller('api/billing')
 export class PaymentsWebhookController {
   constructor(private readonly paymentsService: PaymentsService) {}
 
-  @Post('webhook')
+  @Post('webhook/sumopod')
   @UseGuards(ThrottlerGuard)
   // Batas global (5 per menit) disetel untuk login dan terlalu ketat di sini:
   // semua kiriman Sumopod datang dari satu IP, jadi kiriman keenam dalam satu

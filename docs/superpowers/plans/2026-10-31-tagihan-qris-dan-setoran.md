@@ -802,7 +802,7 @@ git commit -m "feat(payments): jenis notifikasi tagihan"
 
 | Method & path | Peran | Keterangan |
 |---|---|---|
-| `POST /payments/webhook` | publik | **tanpa** `JwtAuthGuard`; `@UseGuards(ThrottlerGuard)` |
+| `POST /api/billing/webhook/sumopod` | publik | **tanpa** `JwtAuthGuard`; `@UseGuards(ThrottlerGuard)`. Prefix `api/billing` literal — aplikasi tidak memakai setGlobalPrefix. |
 | `GET /payments/tagihan` | `AKUNTAN_DAPUR`, `KEPALA_DAPUR`, `ADMIN` | dapur dibatasi `requireCallerKitchen`; ADMIN melihat semua, filter `kitchenId`/`status` |
 | `GET /payments/tagihan/:invoiceId` | sama | dengan cek kepemilikan; dapur yang bukan pemilik dapat `NotFoundException` |
 | `POST /payments/tagihan/:invoiceId/link` | `AKUNTAN_DAPUR` | terbitkan/perbarui link QRIS |
@@ -850,7 +850,7 @@ Controller webhook membaca `@Req() req: RawBodyRequest<Request>` → `req.rawBod
 Run: `pnpm build && npx eslint src/payments/payments.service.ts src/payments/payments.controller.ts src/payments/payments.module.ts src/payments/dto src/app.module.ts src/orders/orders.service.ts`
 Expected: build selesai, eslint tanpa keluaran.
 
-- [ ] **Step 6: Verifikasi perilaku tepi secara manual.** Butuh migration sudah dijalankan pemilik repo. Tulis skrip sekali pakai di direktori scratchpad (bukan di repo) yang menghitung tanda tangan Svix dari `PAYMENT_WEBHOOK_SECRET` lalu `POST` ke `http://localhost:3000/payments/webhook`. Pastikan keempat hal ini:
+- [ ] **Step 6: Verifikasi perilaku tepi secara manual.** Butuh migration sudah dijalankan pemilik repo. Tulis skrip sekali pakai di direktori scratchpad (bukan di repo) yang menghitung tanda tangan Svix dari `PAYMENT_WEBHOOK_SECRET` lalu `POST` ke `http://localhost:3000/api/billing/webhook/sumopod`. Pastikan keempat hal ini:
   - tanda tangan salah → **401**
   - `svix-id` sama dikirim dua kali → **200** keduanya, tagihan hanya berubah sekali
   - `payment.expired` setelah `lunas` → **200**, status tetap `lunas`

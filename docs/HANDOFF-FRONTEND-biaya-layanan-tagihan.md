@@ -7,7 +7,7 @@ Backend branch `farhan/biaya-layanan-tagihan` menambah biaya layanan platform da
 > **Prasyarat pemilik repo backend sebelum frontend bisa diuji end to end:**
 > 1. Jalankan empat migration berurutan: `pnpm migration:up` di `../dtpl-backend`.
 > 2. Isi env: `PAYMENT_BASE_URL`, `PAYMENT_API_KEY`, dan **tepat satu** dari `PAYMENT_WEBHOOK_SECRET` / `PAYMENT_WEBHOOK_TOKEN` — tanpa keduanya setiap webhook dibalas 401. Plus `PAYMENT_SUCCESS_URL` dan `PAYMENT_CANCEL_URL`.
-> 3. Daftarkan `POST /payments/webhook` di dashboard Sumopod. Endpoint itu `@ApiExcludeEndpoint()`, jadi tidak muncul di Swagger.
+> 3. Daftarkan `POST <base-url>/api/billing/webhook/sumopod` di dashboard Sumopod (tab Settings). Endpoint itu `@ApiExcludeEndpoint()`, jadi tidak muncul di Swagger. Catatan: ini satu-satunya route di backend yang berprefiks `/api` — semua endpoint lain ada di root.
 
 ---
 
