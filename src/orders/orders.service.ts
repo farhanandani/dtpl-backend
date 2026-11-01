@@ -10,6 +10,7 @@ import {
   LockMode,
   UniqueConstraintViolationException,
 } from '@mikro-orm/core';
+import { ConfigService } from '@nestjs/config';
 import { Order } from './entities/order.entity';
 import { OrderStatusLog } from './entities/order-status-log.entity';
 import {
@@ -32,11 +33,27 @@ import { getOrCreateTengkulakProfile } from '@App/common/utils/tengkulak-profile
 import { NotificationsService } from '@App/notifications/notifications.service';
 import { recordStockMovement } from '@App/products/stock-movement.util';
 import { nextOrderNumber } from './order-number.util';
+import { resolveBiayaLayanan } from '@App/biaya-layanan/resolve-biaya-layanan.util';
+import { buatTagihanPesanan } from '@App/payments/create-invoice.util';
+import { assertTidakAdaTunggakan } from '@App/payments/assert-no-overdue-invoice.util';
+import { OrderInvoice } from '@App/payments/entities/order-invoice.entity';
+import { sweepTagihanJatuhTempo } from '@App/payments/overdue-sweep.util';
+import {
+  nilaiAkhirPesanan,
+  nilaiPesanan,
+  terapkanBiayaLayanan,
+  terapkanPenerimaan,
+} from './order-fee.util';
 import { availableStock } from '@App/products/available-stock.util';
 import { isLowStock } from '@App/products/low-stock.util';
 import { StockMovementType } from '@App/enum/stock-movement-type.enum';
 
-const ORDER_POPULATE = ['kitchen', 'tengkulak', 'product', 'product.satuan'] as const;
+const ORDER_POPULATE = [
+  'kitchen',
+  'tengkulak',
+  'product',
+  'product.satuan',
+] as const;
 const ORDER_NUMBER_ATTEMPTS = 3;
 
 const VIEW_STATUSES: Record<OrderView, OrderStatus[]> = {
@@ -52,6 +69,14 @@ const STATUS_LABEL: Record<OrderStatus, string> = {
   [OrderStatus.DITOLAK]: 'Ditolak',
 };
 
+// Biaya layanan hanya ditampilkan ke peran dapur, karena dapurlah yang dibebani.
+function isDapurRole(caller: AuthenticatedUser): boolean {
+  return (
+    caller.roles.includes(UserRole.AKUNTAN_DAPUR) ||
+    caller.roles.includes(UserRole.KEPALA_DAPUR)
+  );
+}
+
 // Tanggal hari ini di WIB, format YYYY-MM-DD.
 function todayInJakarta(): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(
@@ -64,13 +89,23 @@ export class OrdersService {
   constructor(
     private readonly em: EntityManager,
     private readonly notificationsService: NotificationsService,
+    private readonly configService: ConfigService,
   ) {}
+
+  private get dueDays(): number {
+    return this.configService.get<number>('payment.dueDays') ?? 7;
+  }
 
   // Dapur melihat pesanan dapurnya, tengkulak melihat pesanan masuk untuknya. Terbaru dulu.
   async findAll(
     caller: AuthenticatedUser,
     { page, limit, view, status }: OrdersQueryDto,
   ) {
+    // Lazy sweep, pola yang sama dengan expireOverduePermintaan: repo ini tidak
+    // punya penjadwal, jadi pemberitahuan jatuh tempo dipicu dari handler yang
+    // paling sering dibuka dapur.
+    await sweepTagihanJatuhTempo(this.em, this.notificationsService);
+
     let scope: { column: 'kitchen_id' | 'tengkulak_id'; id: string };
     if (
       caller.roles.includes(UserRole.AKUNTAN_DAPUR) ||
@@ -92,7 +127,8 @@ export class OrdersService {
     const statuses = view ? VIEW_STATUSES[view] : undefined;
     if (status) {
       // Status di luar tab yang dipilih sengaja menghasilkan daftar kosong.
-      where.status = statuses && !statuses.includes(status) ? { $in: [] } : status;
+      where.status =
+        statuses && !statuses.includes(status) ? { $in: [] } : status;
     } else if (statuses) {
       where.status = { $in: statuses };
     }
@@ -101,14 +137,17 @@ export class OrdersService {
       this.em.findAndCount(Order, where, {
         populate: ORDER_POPULATE,
         // Riwayat diurutkan dari yang terakhir selesai/ditolak.
-        orderBy: view === 'riwayat' ? { updatedAt: 'desc' } : { createdAt: 'desc' },
+        orderBy:
+          view === 'riwayat' ? { updatedAt: 'desc' } : { createdAt: 'desc' },
         limit,
         offset: (page - 1) * limit,
       }),
       this.summarize(scope),
     ]);
     return {
-      items: orders.map((o) => this.serialize(o)),
+      items: orders.map((o) =>
+        this.serialize(o, { showFee: scope.column === 'kitchen_id' }),
+      ),
       meta: {
         total,
         page,
@@ -124,20 +163,24 @@ export class OrdersService {
     column: 'kitchen_id' | 'tengkulak_id';
     id: string;
   }) {
-    const rows: { status: OrderStatus; count: number | string; total: number | string }[] =
-      await this.em
-        .getConnection()
-        .execute(
-          `SELECT status, COUNT(*) AS count, COALESCE(SUM(total_price - correction_amount), 0) AS total FROM orders WHERE ${scope.column} = ? GROUP BY status`,
-          [scope.id],
-        );
+    const rows: {
+      status: OrderStatus;
+      count: number | string;
+      total: number | string;
+    }[] = await this.em
+      .getConnection()
+      .execute(
+        `SELECT status, COUNT(*) AS count, COALESCE(SUM(total_price - correction_amount), 0) AS total FROM orders WHERE ${scope.column} = ? GROUP BY status`,
+        [scope.id],
+      );
     const counts = Object.fromEntries(
       Object.values(OrderStatus).map((s) => [s, 0]),
     ) as Record<OrderStatus, number>;
     let completedValue = 0;
     for (const row of rows) {
       counts[row.status] = Number(row.count);
-      if (row.status === OrderStatus.SELESAI) completedValue = Number(row.total);
+      if (row.status === OrderStatus.SELESAI)
+        completedValue = Number(row.total);
     }
     return { counts, completedValue };
   }
@@ -146,7 +189,9 @@ export class OrdersService {
     const kitchen = await requireCallerKitchen(this.em, caller.userId);
 
     if (dto.deliveryDate < todayInJakarta()) {
-      throw new BadRequestException('Tanggal kirim tidak boleh sebelum hari ini');
+      throw new BadRequestException(
+        'Tanggal kirim tidak boleh sebelum hari ini',
+      );
     }
 
     // Nomor pesanan bisa bentrok kalau dua pesanan dibuat bersamaan, jadi dicoba ulang.
@@ -155,7 +200,9 @@ export class OrdersService {
         const orderId = await this.em.transactional((em) =>
           this.createInTransaction(em, caller, kitchen.id, dto),
         );
-        return this.serialize(await this.findOrderOrFail(orderId));
+        return this.serialize(await this.findOrderOrFail(orderId), {
+          showFee: true,
+        });
       } catch (error) {
         if (
           error instanceof UniqueConstraintViolationException &&
@@ -215,11 +262,14 @@ export class OrdersService {
   }
 
   complete(caller: AuthenticatedUser, orderId: string, dto: CompleteOrderDto) {
+    // Diisi oleh apply, dibaca oleh logNote (keduanya dipanggil sekali, berurutan).
+    let koreksiDipangkas = 0;
+    let nomorTagihan = '';
     return this.transition(caller, orderId, {
       by: 'dapur',
       from: OrderStatus.DIKIRIM,
       to: OrderStatus.SELESAI,
-      apply: async (order) => {
+      apply: async (order, em) => {
         if (dto.receivedQuantity > order.quantity) {
           throw new BadRequestException(
             `Jumlah diterima tidak boleh melebihi jumlah pesanan (${order.quantity})`,
@@ -236,12 +286,41 @@ export class OrdersService {
         order.receivedQuantity = dto.receivedQuantity;
         order.receiptCondition = dto.condition;
         order.receiptNote = dto.note || null;
+
+        // Nilai pesanan dikunci ke jumlah yang benar-benar diterima, supaya nilai akhir
+        // (laporan, dashboard, batas koreksi sengketa, dasar biaya layanan) langsung benar
+        // tanpa rumus tambahan. Nilai seperti saat dipesan tetap bisa diturunkan dari
+        // quantity x unitPrice.
+        koreksiDipangkas = terapkanPenerimaan(
+          order,
+          dto.receivedQuantity,
+        ).koreksiDipangkas;
+        terapkanBiayaLayanan(order);
+
+        // Tagihan lahir di transaksi yang sama supaya tidak ada pesanan selesai
+        // tanpa tagihan. Murni operasi database: link QRIS diterbitkan terpisah,
+        // di luar transaksi, karena baris pesanan ini sedang terkunci.
+        //
+        // Sengaja TIDAK memanggil assertTidakAdaTunggakan di sini: memblokir
+        // konfirmasi penerimaan membuat utang mustahil dilunasi, karena tagihan
+        // berikutnya hanya lahir setelah pesanan selesai.
+        const tagihan = await buatTagihanPesanan(em, order, this.dueDays);
+        nomorTagihan = tagihan.invoiceNumber;
       },
-      logNote: (order) =>
-        `Diterima ${order.receivedQuantity} dari ${order.quantity}, ` +
-        (order.receiptCondition === ReceiptCondition.SESUAI
-          ? 'sesuai'
-          : `tidak sesuai: ${order.receiptNote}`),
+      logNote: (order) => {
+        const dipangkas = koreksiDipangkas;
+        return (
+          `Diterima ${order.receivedQuantity} dari ${order.quantity}, ` +
+          (order.receiptCondition === ReceiptCondition.SESUAI
+            ? 'sesuai'
+            : `tidak sesuai: ${order.receiptNote}`) +
+          `. Nilai akhir ${nilaiAkhirPesanan(order)}, biaya layanan ${order.feeAmount}` +
+          `, tagihan ${nomorTagihan}` +
+          (dipangkas
+            ? `. Koreksi sengketa dipangkas ${dipangkas} karena melebihi nilai yang diterima`
+            : '')
+        );
+      },
     });
   }
 
@@ -251,6 +330,10 @@ export class OrdersService {
     kitchenId: string,
     dto: CreateOrderDto,
   ): Promise<string> {
+    // Diperiksa sebelum baris produk dikunci, supaya dapur yang menunggak tidak
+    // mengambil write lock pada produk yang ramai hanya untuk ditolak sesudahnya.
+    await assertTidakAdaTunggakan(em, kitchenId);
+
     // Baris produk dikunci supaya stok tidak minus kalau ada pesanan bersamaan.
     const product = await em.findOne(
       Product,
@@ -277,6 +360,9 @@ export class OrdersService {
     }
 
     const kitchen = await em.findOneOrFail(Kitchen, { id: kitchenId });
+    // Tarif biaya layanan dibekukan di sini. Perubahan aturan setelah ini tidak
+    // mengubah pesanan, dan tarif ini tidak pernah dicari ulang saat pesanan selesai.
+    const biaya = await resolveBiayaLayanan(em, kitchen.id);
     const order = em.create(Order, {
       orderNumber: await nextOrderNumber(em),
       status: OrderStatus.MENUNGGU,
@@ -289,6 +375,10 @@ export class OrdersService {
       deliveryDate: dto.deliveryDate,
       note: dto.note ?? null,
       createdBy: em.getReference(User, caller.userId),
+      feeRule: biaya.feeRule,
+      feeType: biaya.feeType,
+      feeValue: biaya.feeValue,
+      feeMinimum: biaya.feeMinimum,
     });
     em.persist(order);
     this.logStatus(em, order, caller.userId);
@@ -301,11 +391,7 @@ export class OrdersService {
     });
 
     // Notifikasi dibuat di transaksi yang sama: kalau pesanan gagal dibuat, notifikasinya ikut batal.
-    await this.notificationsService.notifyOrderStatus(
-      em,
-      order,
-      caller.userId,
-    );
+    await this.notificationsService.notifyOrderStatus(em, order, caller.userId);
     // Peringatan stok hanya saat batasnya baru terlewati, bukan di setiap pesanan berikutnya.
     if (product.stock === 0) {
       await this.notificationsService.notifyStockEmpty(
@@ -320,11 +406,7 @@ export class OrdersService {
         lowStockThreshold: product.lowStockThreshold,
       })
     ) {
-      await this.notificationsService.notifyStockLow(
-        em,
-        order,
-        caller.userId,
-      );
+      await this.notificationsService.notifyStockLow(em, order, caller.userId);
     }
     await em.flush();
 
@@ -334,9 +416,7 @@ export class OrdersService {
   // Dapur pemilik dan tengkulak penyedia saja yang boleh melihat.
   async findOne(caller: AuthenticatedUser, orderId: string) {
     const order = await this.findOrderOrFail(orderId);
-    const isDapur =
-      caller.roles.includes(UserRole.AKUNTAN_DAPUR) ||
-      caller.roles.includes(UserRole.KEPALA_DAPUR);
+    const isDapur = isDapurRole(caller);
     if (isDapur) {
       const kitchen = await requireCallerKitchen(this.em, caller.userId);
       if (order.kitchen.id !== kitchen.id) {
@@ -351,8 +431,31 @@ export class OrdersService {
       { order: order.id },
       { populate: ['changedBy'], orderBy: { changedAt: 'asc' } },
     );
+    // Notifikasi tagihan hanya punya slot relasi `order`, jadi menaut ke halaman ini.
+    // Tanpa ringkasan tagihan di sini, notifikasinya menuntun ke halaman yang tidak
+    // menyebut tagihan sama sekali. Dibaca langsung lewat em: mengimpor PaymentsModule
+    // dari OrdersModule akan membuat siklus modul.
+    const invoice = isDapur
+      ? await this.em.findOne(OrderInvoice, { order: order.id })
+      : null;
+
     return {
-      ...this.serialize(order),
+      ...this.serialize(order, { showFee: isDapur }),
+      ...(isDapur
+        ? {
+            tagihan: invoice
+              ? {
+                  id: invoice.id,
+                  invoiceNumber: invoice.invoiceNumber,
+                  status: invoice.status,
+                  totalAmount: Number(invoice.totalAmount),
+                  dueAt: invoice.dueAt,
+                  paymentUrl: invoice.paymentUrl ?? null,
+                  linkExpiresAt: invoice.linkExpiresAt ?? null,
+                }
+              : null,
+          }
+        : {}),
       timeline: logs.map((log) => ({
         status: log.status,
         note: log.note,
@@ -425,7 +528,9 @@ export class OrdersService {
       );
     });
 
-    return this.serialize(await this.findOrderOrFail(orderId));
+    return this.serialize(await this.findOrderOrFail(orderId), {
+      showFee: isDapurRole(caller),
+    });
   }
 
   private async assertActor(
@@ -463,7 +568,9 @@ export class OrdersService {
   }
 
   // Butuh kitchen, tengkulak, product, product.satuan sudah di-populate.
-  private serialize(order: Order) {
+  // showFee hanya true untuk peran dapur: biaya layanan dibebankan ke dapur dan tidak
+  // boleh terlihat oleh tengkulak, termasuk pada respons accept/ship yang dipanggil tengkulak.
+  private serialize(order: Order, { showFee }: { showFee: boolean }) {
     const kitchen = order.kitchen.getEntity();
     const tengkulak = order.tengkulak.getEntity();
     const product = order.product.getEntity();
@@ -484,13 +591,31 @@ export class OrdersService {
       gramPerUnit: product.gramPerUnit ?? null,
       quantity: order.quantity,
       unitPrice: order.unitPrice,
+      // Nilai seperti saat dipesan. totalPrice dikunci ke jumlah yang diterima begitu
+      // pesanan selesai, jadi dua angka ini berbeda untuk pesanan yang diterima kurang.
+      orderedPrice: nilaiPesanan(order),
       totalPrice: order.totalPrice,
       // Koreksi dari sengketa; nilai akhir yang dihitung di laporan dan dashboard.
       correctionAmount: order.correctionAmount,
-      finalPrice:
-        Math.round(
-          (Number(order.totalPrice) - Number(order.correctionAmount)) * 100,
-        ) / 100,
+      finalPrice: nilaiAkhirPesanan(order),
+      ...(showFee
+        ? {
+            // Biaya layanan platform, dibebankan ke dapur di atas nilai barang.
+            // Baru terisi setelah pesanan selesai.
+            biayaLayanan: Number(order.feeAmount),
+            tarifBiayaLayanan: order.feeType
+              ? {
+                  type: order.feeType,
+                  value: Number(order.feeValue),
+                  minimum: Number(order.feeMinimum ?? 0),
+                }
+              : null,
+            totalDibayar:
+              Math.round(
+                (nilaiAkhirPesanan(order) + Number(order.feeAmount)) * 100,
+              ) / 100,
+          }
+        : {}),
       deliveryDate:
         deliveryDate instanceof Date
           ? deliveryDate.toISOString().slice(0, 10)

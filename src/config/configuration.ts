@@ -30,4 +30,18 @@ export default () => ({
     rustfsSecretKey: process.env.RUSTFS_SECRET_KEY,
     rustfsBucket: process.env.RUSTFS_BUCKET,
   },
+  // Gateway pembayaran Sumopod. Sandbox dan live punya base URL berbeda, jadi
+  // nilainya wajib dari env, bukan konstanta.
+  payment: {
+    baseUrl:
+      process.env.PAYMENT_BASE_URL ?? 'https://api-pay-sandbox.sumopod.com',
+    apiKey: process.env.PAYMENT_API_KEY,
+    // Dua cara verifikasi webhook; yang terkonfigurasi menentukan jalur yang dipakai.
+    signingSecret: process.env.PAYMENT_WEBHOOK_SECRET,
+    staticToken: process.env.PAYMENT_WEBHOOK_TOKEN,
+    expiresInHours: parseInt(process.env.PAYMENT_EXPIRES_IN_HOURS ?? '24', 10),
+    dueDays: parseInt(process.env.PAYMENT_DUE_DAYS ?? '7', 10),
+    successUrl: process.env.PAYMENT_SUCCESS_URL,
+    cancelUrl: process.env.PAYMENT_CANCEL_URL,
+  },
 });

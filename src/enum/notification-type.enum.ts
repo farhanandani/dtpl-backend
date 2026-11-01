@@ -13,4 +13,7 @@ export enum NotificationType {
   SENGKETA_USULAN_DITOLAK = 'sengketa_usulan_ditolak',
   SENGKETA_ESKALASI = 'sengketa_eskalasi',
   SENGKETA_SELESAI = 'sengketa_selesai',
+  TAGIHAN_DITERBITKAN = 'tagihan_diterbitkan',
+  TAGIHAN_LUNAS = 'tagihan_lunas',
+  TAGIHAN_JATUH_TEMPO = 'tagihan_jatuh_tempo',
 }

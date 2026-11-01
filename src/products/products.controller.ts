@@ -155,7 +155,10 @@ export class CatalogController {
 
   @Get(':productId')
   @ApiOperation({ summary: 'Detail produk di katalog (hanya yang tampil)' })
-  findOne(@Param('productId', ParseUUIDPipe) productId: string) {
-    return this.productsService.findCatalogProduct(productId);
+  findOne(
+    @CurrentUser() caller: AuthenticatedUser,
+    @Param('productId', ParseUUIDPipe) productId: string,
+  ) {
+    return this.productsService.findCatalogProduct(caller, productId);
   }
 }

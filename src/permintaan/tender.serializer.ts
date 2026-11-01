@@ -1,6 +1,10 @@
 import { Penawaran } from './entities/penawaran.entity';
 import { Permintaan } from './entities/permintaan.entity';
 import { dateOnly } from './tender.util';
+import {
+  hitungBiayaLayanan,
+  TarifBiayaLayanan,
+} from '@App/biaya-layanan/biaya-layanan.util';
 
 // Butuh populate: kitchen, kategori, satuan, createdBy.
 export function serializePermintaan(permintaan: Permintaan) {
@@ -29,10 +33,22 @@ export function serializePermintaan(permintaan: Permintaan) {
   };
 }
 
-// Butuh populate: tengkulak, product.
-export function serializePenawaran(penawaran: Penawaran) {
+/**
+ * Butuh populate: tengkulak, product.
+ *
+ * `tarif` hanya diisi untuk tampilan dapur (perbandingan penawaran), supaya dapur tahu
+ * berapa yang benar-benar akan dibayar sebelum memilih. Jangan diisi untuk tampilan
+ * tengkulak: biaya layanan tidak boleh terlihat oleh tengkulak.
+ */
+export function serializePenawaran(
+  penawaran: Penawaran,
+  tarif?: TarifBiayaLayanan,
+) {
   const tengkulak = penawaran.tengkulak.getEntity();
   const product = penawaran.product.getEntity();
+  const totalPrice =
+    Math.round(penawaran.unitPrice * penawaran.quantity * 100) / 100;
+  const biayaLayanan = tarif ? hitungBiayaLayanan(totalPrice, tarif) : 0;
   return {
     id: penawaran.id,
     permintaanId: penawaran.permintaan.id,
@@ -46,8 +62,14 @@ export function serializePenawaran(penawaran: Penawaran) {
     product: { id: product.id, name: product.name },
     quantity: penawaran.quantity,
     unitPrice: penawaran.unitPrice,
-    totalPrice:
-      Math.round(penawaran.unitPrice * penawaran.quantity * 100) / 100,
+    totalPrice,
+    ...(tarif
+      ? {
+          // Perkiraan; nilai yang mengikat dihitung saat pesanan dibuat dan selesai.
+          biayaLayanan,
+          totalDibayar: Math.round((totalPrice + biayaLayanan) * 100) / 100,
+        }
+      : {}),
     estimatedDeliveryDate: dateOnly(penawaran.estimatedDeliveryDate),
     note: penawaran.note,
     createdAt: penawaran.createdAt,

@@ -1,5 +1,7 @@
 import { defineEntity, InferEntity } from '@mikro-orm/core';
 import { BaseEntity } from '@App/common/base.entity';
+import { BiayaLayananRule } from '@App/biaya-layanan/entities/biaya-layanan-rule.entity';
+import { BiayaLayananType } from '@App/enum/biaya-layanan-type.enum';
 import { OrderStatus } from '@App/enum/order-status.enum';
 import { ReceiptCondition } from '@App/enum/receipt-condition.enum';
 import { Kitchen } from '@App/kitchen/entities/kitchen.entity';
@@ -31,8 +33,22 @@ export const Order = defineEntity({
     receiptNote: p.text().nullable(),
     // Akumulasi koreksi nilai dari sengketa. Nilai akhir = totalPrice - correctionAmount.
     correctionAmount: p.decimal('number').precision(15).scale(2).default(0),
-    createdBy: () =>
-      p.manyToOne(User).nullable().deleteRule('set null').ref(),
+    // Biaya layanan platform. Aturan dan tarifnya dibekukan saat pesanan dibuat, jadi
+    // perubahan aturan tidak mengubah pesanan yang sudah ada. feeRule hanya jejak asal;
+    // perhitungan selalu memakai feeType/feeValue di baris ini, tidak pernah dicari ulang.
+    // feeAmount baru terisi saat pesanan selesai, dan dihitung ulang kalau sengketa
+    // mengoreksi nilai. Selama tagihan masih ditahan, nilainya masih boleh berubah;
+    // setelah tagihan diterbitkan, nilai ini dibekukan bersama tagihannya.
+    feeRule: () =>
+      p.manyToOne(BiayaLayananRule).nullable().deleteRule('set null').ref(),
+    feeType: p.enum(() => BiayaLayananType).nullable(),
+    feeValue: p.decimal('number').precision(15).scale(2).nullable(),
+    feeMinimum: p.decimal('number').precision(15).scale(2).nullable(),
+    feeAmount: p.decimal('number').precision(15).scale(2).default(0),
+    // Saat biaya layanan dibebankan (pesanan selesai). Dasar periode laporan pendapatan,
+    // karena updatedAt bergeser setiap pesanan disentuh.
+    feeChargedAt: p.datetime().nullable(),
+    createdBy: () => p.manyToOne(User).nullable().deleteRule('set null').ref(),
     // Diisi kalau pesanan terbentuk dari penawaran terpilih atas permintaan dapur (SCM#38).
     // Pesanan ini tidak memotong stok produk, karena barangnya disiapkan khusus untuk permintaan.
     permintaan: () => p.manyToOne(Permintaan).nullable().ref(),

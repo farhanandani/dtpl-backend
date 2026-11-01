@@ -93,11 +93,14 @@ export class ReportsService {
       }
 
       const product = order.product.getEntity();
-      // Nilai akhir: sudah dikurangi koreksi dari sengketa.
+      // Nilai akhir: totalPrice sudah mengikuti jumlah yang diterima begitu pesanan
+      // selesai, lalu dikurangi koreksi dari sengketa.
       const value =
         Number(order.totalPrice) - Number(order.correctionAmount ?? 0);
+      // Kuantitas memakai jumlah yang diterima supaya sejalan dengan nilainya.
+      const quantity = order.receivedQuantity ?? order.quantity;
       transactionCount += 1;
-      totalQuantity += order.quantity;
+      totalQuantity += quantity;
       totalValue += value;
 
       let row = products.get(product.id);
@@ -114,7 +117,7 @@ export class ReportsService {
         products.set(product.id, row);
       }
       row.orderCount += 1;
-      row.quantity += order.quantity;
+      row.quantity += quantity;
       row.totalValue += value;
     }
 

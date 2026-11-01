@@ -28,6 +28,11 @@ import { SatuanType } from '@App/enum/satuan-type.enum';
 import type { AuthenticatedUser } from '@App/common/decorators/current-user.decorator';
 import { PaginationDto } from '@App/common/dto/pagination.dto';
 import { requireCallerKitchen } from '@App/common/utils/kitchen-scope.util';
+import {
+  hargaKatalogDenganBiaya,
+  TarifBiayaLayanan,
+} from '@App/biaya-layanan/biaya-layanan.util';
+import { resolveBiayaLayanan } from '@App/biaya-layanan/resolve-biaya-layanan.util';
 import { getOrCreateTengkulakProfile } from '@App/common/utils/tengkulak-profile.util';
 import { StorageService } from '@App/storage/storage.service';
 import { Order } from '@App/orders/entities/order.entity';
@@ -113,11 +118,12 @@ export class ProductsService {
       limit: dto.limit,
       offset: (dto.page - 1) * dto.limit,
     });
-    return this.toPage(items, total, dto.page, dto.limit, 'catalog');
+    const tarif = await this.tarifDapur(caller);
+    return this.toPage(items, total, dto.page, dto.limit, 'catalog', tarif);
   }
 
   // Detail untuk dapur; produk yang disembunyikan dianggap tidak ada.
-  async findCatalogProduct(productId: string) {
+  async findCatalogProduct(caller: AuthenticatedUser, productId: string) {
     const product = await this.em.findOne(
       Product,
       { id: productId, isVisible: true },
@@ -126,7 +132,15 @@ export class ProductsService {
     if (!product) {
       throw new NotFoundException('Produk tidak ditemukan di katalog');
     }
-    return this.serialize(product, 'catalog');
+    return this.serialize(product, 'catalog', await this.tarifDapur(caller));
+  }
+
+  // Tarif biaya layanan yang berlaku untuk dapur pemanggil, untuk harga katalog.
+  private async tarifDapur(
+    caller: AuthenticatedUser,
+  ): Promise<TarifBiayaLayanan> {
+    const kitchen = await requireCallerKitchen(this.em, caller.userId);
+    return resolveBiayaLayanan(this.em, kitchen.id);
   }
 
   async create(caller: AuthenticatedUser, dto: CreateProductDto) {
@@ -438,9 +452,12 @@ export class ProductsService {
     page: number,
     limit: number,
     view: 'owner' | 'catalog' = 'owner',
+    tarif?: TarifBiayaLayanan,
   ) {
     return {
-      items: await Promise.all(items.map((p) => this.serialize(p, view))),
+      items: await Promise.all(
+        items.map((p) => this.serialize(p, view, tarif)),
+      ),
       meta: {
         total,
         page,
@@ -452,7 +469,13 @@ export class ProductsService {
 
   // Butuh kategori, satuan, tengkulak, photos sudah di-populate.
   // Dapur (catalog) hanya melihat jumlah yang ditawarkan sebagai stok, bukan isi gudang tengkulak.
-  private async serialize(product: Product, view: 'owner' | 'catalog' = 'owner') {
+  private async serialize(
+    product: Product,
+    view: 'owner' | 'catalog' = 'owner',
+    // Hanya diisi untuk view katalog (dapur): harga yang ditampilkan sudah termasuk
+    // biaya layanan. View owner (tengkulak) selalu memakai harga jual aslinya.
+    tarif?: TarifBiayaLayanan,
+  ) {
     const inventory =
       view === 'owner'
         ? {
@@ -479,7 +502,28 @@ export class ProductsService {
       masterSatuanSymbol: satuan.symbol,
       masterSatuanType: satuan.type,
       gramPerUnit: product.gramPerUnit,
-      price: product.price,
+      // Katalog dapur menampilkan harga yang sudah termasuk biaya layanan. basePrice
+      // adalah harga jual tengkulak, dipakai frontend untuk menghitung total pesanan —
+      // biaya layanan dihitung sekali dari total, bukan dari harga satuan yang sudah
+      // dibulatkan, supaya angkanya persis sama dengan tagihan.
+      price:
+        view === 'catalog' && tarif
+          ? hargaKatalogDenganBiaya(product.price, tarif)
+          : product.price,
+      ...(view === 'catalog' && tarif
+        ? {
+            basePrice: product.price,
+            // Dipakai frontend untuk menghitung total: total = quantity * basePrice,
+            // lalu biaya dihitung sekali dari total itu. Jangan kalikan `price`.
+            tarifBiayaLayanan: tarif.feeType
+              ? {
+                  type: tarif.feeType,
+                  value: Number(tarif.feeValue),
+                  minimum: Number(tarif.feeMinimum ?? 0),
+                }
+              : null,
+          }
+        : {}),
       ...inventory,
       isVisible: product.isVisible,
       photos: await this.photoUrls(product.photos.getItems()),

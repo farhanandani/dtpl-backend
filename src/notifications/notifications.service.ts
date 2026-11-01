@@ -174,6 +174,28 @@ export class NotificationsService {
     });
   }
 
+  /**
+   * Perkembangan tagihan pembayaran, selalu ke akun dapur (Kepala Dapur dan para
+   * Akuntan Dapur) karena biaya layanan dibebankan ke dapur dan tagihannya milik
+   * mereka. Tengkulak tidak pernah diberi tahu soal tagihan.
+   *
+   * Isi pesan disusun pemanggil karena nominal dan tenggatnya hanya diketahui di
+   * sana. Sama seperti notifikasi lain: dipanggil di dalam transaksi, tidak flush.
+   */
+  async notifyTagihan(
+    em: EntityManager,
+    order: Order,
+    actorUserId: string,
+    content: { type: NotificationType; title: string; message: string },
+  ): Promise<void> {
+    const ctx = await this.loadOrderContext(em, order);
+    this.createFor(em, this.kitchenUserIds(ctx.kitchen), actorUserId, {
+      ...content,
+      order,
+      product: ctx.product,
+    });
+  }
+
   // Perkembangan sengketa pesanan, untuk pihak yang disebut di `to`. Isi pesan disusun pemanggil.
   // Sama seperti notifikasi pesanan: dipanggil di dalam transaksi, tidak flush.
   async notifyDispute(

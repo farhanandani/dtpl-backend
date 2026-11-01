@@ -15,6 +15,11 @@ import {
   OpenDisputeDto,
 } from './dto/dispute.dto';
 import { Order } from '@App/orders/entities/order.entity';
+import { hitungUlangBiayaLayanan } from '@App/orders/order-fee.util';
+import {
+  assertSengketaMasihBoleh,
+  sinkronkanTagihan,
+} from '@App/payments/sync-invoice.util';
 import { Kitchen } from '@App/kitchen/entities/kitchen.entity';
 import { Tengkulak } from '@App/tengkulak/entities/tengkulak.entity';
 import { User } from '@App/users/entities/user.entity';
@@ -193,6 +198,9 @@ export class DisputesService {
           'Sengketa hanya bisa diajukan untuk pesanan berstatus Dikirim atau Selesai',
         );
       }
+      // QRIS yang sudah terbit tidak bisa dicabut, jadi nilai tagihan tidak boleh
+      // bergerak lagi setelah itu.
+      await assertSengketaMasihBoleh(em, order.id);
       const unresolved = await em.count(OrderDispute, {
         order: order.id,
         status: { $ne: DisputeStatus.SELESAI },
@@ -574,8 +582,20 @@ export class DisputesService {
       ctx.order.correctionAmount =
         Math.round((Number(ctx.order.correctionAmount) + result.amount) * 100) /
         100;
+      // Biaya layanan mengikuti nilai akhir pesanan, jadi ikut dihitung ulang dengan
+      // tarif yang sudah dibekukan pada pesanan. Pesanan yang masih dikirim belum
+      // dibebani biaya, jadi tidak perlu disentuh.
+      if (ctx.order.status === OrderStatus.SELESAI) {
+        hitungUlangBiayaLayanan(ctx.order);
+      }
     }
     ctx.dispute.status = DisputeStatus.SELESAI;
+    // Tagihan mengikuti nilai pesanan selama belum diterbitkan linknya, dan ikut
+    // jadi bisa dibayar begitu sengketa terakhir pada pesanan itu selesai.
+    // Id sengketa ini dikecualikan karena hitungannya query database: di DB ia
+    // masih berstatus belum selesai sampai transaksinya commit.
+    // Urutan lock: sengketa -> pesanan (keduanya sudah dipegang mutate()) -> tagihan.
+    await sinkronkanTagihan(ctx.em, ctx.order, ctx.dispute.id);
     ctx.dispute.resolution = result.resolution;
     ctx.dispute.correctionAmount = result.amount;
     ctx.dispute.resolutionNote = result.note;
