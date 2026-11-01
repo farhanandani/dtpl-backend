@@ -4,11 +4,17 @@ import { InvoiceStatus } from '@App/enum/invoice-status.enum';
 import { Kitchen } from '@App/kitchen/entities/kitchen.entity';
 import { Order } from '@App/orders/entities/order.entity';
 
-// Satu tagihan per pesanan, dibuat saat pesanan selesai. Dibayar lewat QRIS Sumopod.
-// Invarian: selama linkAttempt === 0, nilai tagihan dihitung ulang dari pesanan setiap
-// sengketa selesai. Begitu linkAttempt > 0 (link pembayaran pertama sudah diterbitkan),
-// nilai tagihan dan feeAmount/correctionAmount pesanan dibekukan -- link QRIS sudah
-// dikirim ke tengkulak/dapur dan tidak boleh lagi diam-diam berubah nilainya.
+// Satu tagihan per pesanan, lahir PRABAYAR saat tengkulak menerima pesanan
+// (menunggu -> diproses). Dibayar lewat QRIS Sumopod sebelum barang boleh dikirim.
+//
+// Invarian: nilai tagihan BEKU SEJAK LAHIR. Ia tidak pernah dihitung ulang -- tidak oleh
+// penerimaan yang kurang, tidak oleh koreksi sengketa. Keduanya terjadi setelah dapur
+// membayar, jadi selisihnya diselesaikan sebagai entri KitchenCreditEntry, bukan dengan
+// mengubah angka yang kodenya sudah terbit dan sudah dibayar.
+//
+// Karena itu `goodsAmount` di sini SELALU nilai yang DIPESAN (quantity x unitPrice),
+// bukan nilai yang diterima -- berbeda dengan `order.totalPrice` yang ditulis ulang ke
+// jumlah yang benar-benar diterima saat pesanan selesai.
 export const OrderInvoice = defineEntity({
   name: 'OrderInvoice',
   tableName: 'order_invoice',
@@ -22,10 +28,17 @@ export const OrderInvoice = defineEntity({
     order: () => p.manyToOne(Order).unique().deleteRule('cascade').ref(),
     kitchen: () => p.manyToOne(Kitchen).deleteRule('cascade').ref(),
     invoiceNumber: p.string().unique(),
+    // Nilai barang yang DIPESAN dan biaya layanan atasnya, keduanya beku.
     goodsAmount: p.decimal('number').precision(15).scale(2),
     feeAmount: p.decimal('number').precision(15).scale(2),
+    // Saldo kredit dapur yang dipakai memotong tagihan ini, dicatat sebagai entri
+    // `potong_tagihan` bernilai negatif di buku besar kredit.
+    creditApplied: p.decimal('number').precision(15).scale(2).default(0),
+    // Yang benar-benar harus dibayar lewat gateway: goodsAmount + feeAmount - creditApplied.
     totalAmount: p.decimal('number').precision(15).scale(2),
-    status: p.enum(() => InvoiceStatus).default(InvoiceStatus.DITAHAN),
+    status: p
+      .enum(() => InvoiceStatus)
+      .default(InvoiceStatus.MENUNGGU_PEMBAYARAN),
     dueAt: p.datetime(),
     paidAt: p.datetime().nullable(),
     paidAmount: p.decimal('number').precision(15).scale(2).nullable(),

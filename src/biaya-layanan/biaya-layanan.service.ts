@@ -194,7 +194,7 @@ export class BiayaLayananService {
   /**
    * Tarif yang berlaku untuk dapur pemanggil. Dipakai frontend untuk pratinjau biaya
    * sebelum pesanan dibuat; nilai yang mengikat tetap yang dihitung server saat pesanan
-   * dibuat dan saat pesanan selesai.
+   * dibuat dan saat pesanan diterima tengkulak.
    */
   async berlakuUntukPemanggil(caller: AuthenticatedUser) {
     const kitchen = await requireCallerKitchen(this.em, caller.userId);

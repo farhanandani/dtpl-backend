@@ -21,6 +21,8 @@ import { NotificationType } from '@App/enum/notification-type.enum';
 import { UserRole } from '@App/enum/role.enum';
 import { NotificationsService } from '@App/notifications/notifications.service';
 import { Order } from '@App/orders/entities/order.entity';
+import { KitchenCreditType } from '@App/enum/kitchen-credit-type.enum';
+import { catatKredit } from './credit-ledger.util';
 import { OrderInvoice } from './entities/order-invoice.entity';
 import { PaymentWebhookEvent } from './entities/payment-webhook-event.entity';
 import { BatalkanTagihanDto, ListTagihanQueryDto } from './dto/payments.dto';
@@ -29,7 +31,6 @@ import { bolehTagihkan } from './overdue.util';
 import { SumopodClient } from './sumopod.client';
 import { kunciIdempotensi, putuskanEvent } from './webhook-event.util';
 import { sweepTagihanJatuhTempo } from './overdue-sweep.util';
-import { catatSetoran } from './create-setoran.util';
 
 const INVOICE_POPULATE = ['order', 'kitchen'] as const;
 
@@ -40,6 +41,8 @@ const TANPA_PELAKU = '';
 
 // Pesan penolakan penerbitan link, per status, supaya dapur tahu apa yang harus dilakukan.
 const ALASAN_TIDAK_BISA_TERBIT: Record<InvoiceStatus, string> = {
+  // Hanya bisa muncul untuk tagihan warisan alur pascabayar: tagihan prabayar lahir
+  // langsung menunggu pembayaran atau langsung lunas.
   [InvoiceStatus.DITAHAN]:
     'Tagihan ini masih ditahan karena ada sengketa yang belum selesai. Selesaikan sengketanya dulu.',
   [InvoiceStatus.MENUNGGU_PEMBAYARAN]: '',
@@ -196,19 +199,40 @@ export class PaymentsService {
    * pembatalan setelah lunas butuh jalur refund yang di luar lingkup.
    */
   async batalkan(invoiceId: string, dto: BatalkanTagihanDto) {
-    const invoice = await this.findInvoiceOrFail(invoiceId);
-    if ((invoice.status as InvoiceStatus) === InvoiceStatus.LUNAS) {
-      throw new ConflictException(
-        'Tagihan yang sudah lunas tidak bisa dibatalkan. Uangnya sudah masuk.',
+    await this.em.transactional(async (em) => {
+      const invoice = await em.findOneOrFail(
+        OrderInvoice,
+        { id: invoiceId },
+        { lockMode: LockMode.PESSIMISTIC_WRITE },
       );
-    }
-    if ((invoice.status as InvoiceStatus) === InvoiceStatus.BATAL) {
-      throw new ConflictException('Tagihan ini sudah dibatalkan.');
-    }
+      if ((invoice.status as InvoiceStatus) === InvoiceStatus.LUNAS) {
+        throw new ConflictException(
+          'Tagihan yang sudah lunas tidak bisa dibatalkan. Uangnya sudah masuk.',
+        );
+      }
+      if ((invoice.status as InvoiceStatus) === InvoiceStatus.BATAL) {
+        throw new ConflictException('Tagihan ini sudah dibatalkan.');
+      }
 
-    invoice.status = InvoiceStatus.BATAL;
-    invoice.cancelReason = dto.reason ?? null;
-    await this.em.persist(invoice).flush();
+      invoice.status = InvoiceStatus.BATAL;
+      invoice.cancelReason = dto.reason ?? null;
+      em.persist(invoice);
+
+      // Saldo kredit yang dipakai memotong tagihan ini dikembalikan. Tanpa ini dapur
+      // kehilangan kreditnya dua kali: tagihannya hilang DAN potongannya tetap
+      // tercatat terpakai. Jenis entrinya tetap `potong_tagihan` -- jenis menerangkan
+      // sebab, tandanya yang menerangkan arah.
+      const potongan = Number(invoice.creditApplied);
+      if (potongan > 0) {
+        catatKredit(em, {
+          kitchenId: invoice.kitchen.id,
+          amount: potongan,
+          type: KitchenCreditType.POTONG_TAGIHAN,
+          note: `Pengembalian potongan kredit karena tagihan ${invoice.invoiceNumber} dibatalkan`,
+          invoice,
+        });
+      }
+    });
 
     return this.toResponse(await this.findInvoiceOrFail(invoiceId));
   }
@@ -418,9 +442,24 @@ export class PaymentsService {
         invoice.settledAt = tanggalAtauNull(data.settled_at);
         invoice.needsReview = keputusan.perluTinjau;
 
-        // Kewajiban setoran dicatat di transaksi yang sama, supaya tidak ada
-        // tagihan lunas tanpa catatan apa yang terutang ke tengkulak.
-        await catatSetoran(em, invoice, invoice.order.getEntity());
+        // Kewajiban setoran TIDAK dicatat di sini. Dana ditahan platform sampai
+        // barangnya benar-benar diterima: setoran lahir di transisi pesanan ke
+        // `selesai`, dengan nilai yang diterima. Lihat create-setoran.util.ts.
+        //
+        // Yang dicatat di sini justru kebalikannya: tengkulak diberi tahu bahwa
+        // pembayaran sudah masuk, karena itulah yang membukakan `ship()` untuknya.
+        // Tanpa nominal apa pun -- biaya layanan dan total yang dibayar dapur bukan
+        // informasi tengkulak.
+        await this.notificationsService.notifyTengkulakPembayaran(
+          em,
+          invoice.order.getEntity(),
+          TANPA_PELAKU,
+          {
+            type: NotificationType.PEMBAYARAN_DITERIMA,
+            title: 'Pembayaran diterima',
+            message: `Dapur sudah melunasi pembayaran pesanan ${invoice.order.getEntity().orderNumber}. Barang sudah bisa dikirim.`,
+          },
+        );
 
         await this.notificationsService.notifyTagihan(
           em,
@@ -555,8 +594,13 @@ export class PaymentsService {
       orderNumber: order.orderNumber,
       kitchenId: kitchen.id,
       kitchenName: kitchen.name,
+      // Nilai barang yang DIPESAN dan biaya layanan atasnya. Keduanya beku sejak
+      // tagihan lahir; selisih ke nilai yang diterima jadi saldo kredit dapur.
       goodsAmount: Number(invoice.goodsAmount),
       feeAmount: Number(invoice.feeAmount),
+      // Saldo kredit yang dipakai memotong tagihan ini.
+      creditApplied: Number(invoice.creditApplied),
+      // Yang benar-benar harus dibayar: goodsAmount + feeAmount - creditApplied.
       totalAmount: Number(invoice.totalAmount),
       dueAt: invoice.dueAt,
       paidAt: invoice.paidAt ?? null,
