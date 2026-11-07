@@ -142,6 +142,18 @@ export class MyProductsQueryDto extends PaginationDto {
   lowStock?: boolean;
 }
 
+// Katalog publik (landing page): tanpa pencarian dan tanpa filter dapur.
+export class PublicCatalogQueryDto extends PaginationDto {
+  @ApiPropertyOptional({
+    description:
+      'true: hanya produk yang masih bisa dipesan (stok tersedia > 0)',
+  })
+  @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true')
+  @IsBoolean()
+  inStock?: boolean;
+}
+
 export class CatalogQueryDto extends PaginationDto {
   @ApiPropertyOptional({ description: 'Cari di nama produk, nama kategori, dan deskripsi' })
   @IsOptional()

@@ -285,7 +285,7 @@ Khusus alur prabayar, tiga hal yang **sengaja** belum ada:
 | `users`, `roles` | Akun dan peran. `User.status`: `menunggu_aktivasi | aktif | nonaktif`. |
 | `kitchen`, `tengkulak` | Profil dapur & tengkulak, penugasan kepala/akuntan dapur, alur `TengkulakLinkRequest`. |
 | `master-satuan`, `master-kategori`, `master-sub-kategori` | Master data Superadmin. **`master-satuan` adalah template CRUD kanonik repo ini.** |
-| `products` | Produk tengkulak, stok, `StockMovement` (ledger append-only), peringatan stok menipis. Dua controller: `/products` (tengkulak) dan `/catalog` (dapur). |
+| `products` | Produk tengkulak, stok, `StockMovement` (ledger append-only), peringatan stok menipis. Tiga controller: `/products` (tengkulak), `/catalog` (dapur), dan `/catalog/public` (tanpa login, untuk landing page; field dibatasi lewat `public-catalog.util.ts`, foto berupa presigned URL 1 jam, dibatasi 60 permintaan/menit per IP). |
 | `orders` | Entity `Order`, state machine, `order_status_log`, nomor `PO-YYMM-NNN`, util nilai & biaya. |
 | `permintaan` | Open tender: `Permintaan` + `Penawaran`, nomor `PR-YYMM-NNN`, lazy sweep kedaluwarsa. |
 | `disputes` | Sengketa pesanan: percakapan, usulan, eskalasi, putusan Superadmin, koreksi nilai (efek uangnya jadi kredit dapur). |

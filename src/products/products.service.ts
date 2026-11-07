@@ -17,8 +17,10 @@ import {
   CreateProductDto,
   MAX_PRODUCT_PHOTOS,
   MyProductsQueryDto,
+  PublicCatalogQueryDto,
   UpdateProductDto,
 } from './dto/product.dto';
+import { toPublicCatalogItem } from './public-catalog.util';
 import { StockMovementType } from '@App/enum/stock-movement-type.enum';
 import { Files } from '@App/files/entities/file.entity';
 import { MasterKategori } from '@App/master-kategori/entities/master-kategori.entity';
@@ -120,6 +122,59 @@ export class ProductsService {
     });
     const tarif = await this.tarifDapur(caller);
     return this.toPage(items, total, dto.page, dto.limit, 'catalog', tarif);
+  }
+
+  // Katalog untuk pengunjung yang belum login (landing page). Isinya produk yang
+  // tampil di katalog, tapi field-nya dibatasi lewat toPublicCatalogItem.
+  async findPublicCatalog(dto: PublicCatalogQueryDto) {
+    const where: FilterQuery<Product> = { isVisible: true };
+    if (dto.inStock) {
+      where.$and = [
+        { stock: { $gt: 0 } },
+        { $or: [{ catalogStock: null }, { catalogStock: { $gt: 0 } }] },
+      ];
+    }
+
+    const [items, total] = await this.em.findAndCount(Product, where, {
+      populate: PRODUCT_POPULATE,
+      populateWhere: 'all',
+      orderBy: { createdAt: 'desc' },
+      limit: dto.limit,
+      offset: (dto.page - 1) * dto.limit,
+    });
+
+    return {
+      items: await Promise.all(
+        items.map(async (product) => {
+          const kategori = product.kategori.getEntity();
+          const satuan = product.satuan.getEntity();
+          return toPublicCatalogItem(
+            {
+              id: product.id,
+              name: product.name,
+              description: product.description,
+              kategoriName: kategori.name,
+              kategoriIcon: kategori.icon,
+              satuanName: satuan.name,
+              satuanSymbol: satuan.symbol,
+              satuanType: satuan.type,
+              gramPerUnit: product.gramPerUnit,
+              price: product.price,
+              stock: product.stock,
+              catalogStock: product.catalogStock,
+              tengkulakName: product.tengkulak.getEntity().name,
+            },
+            await this.photoUrls(product.photos.getItems()),
+          );
+        }),
+      ),
+      meta: {
+        total,
+        page: dto.page,
+        limit: dto.limit,
+        totalPages: total === 0 ? 0 : Math.ceil(total / dto.limit),
+      },
+    };
   }
 
   // Detail untuk dapur; produk yang disembunyikan dianggap tidak ada.
