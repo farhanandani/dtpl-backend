@@ -12,12 +12,14 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
+import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { ProductsService } from './products.service';
 import {
   AddStockDto,
   CatalogQueryDto,
   CreateProductDto,
   MyProductsQueryDto,
+  PublicCatalogQueryDto,
   SetCatalogStockDto,
   SetLowStockThresholdDto,
   SetVisibilityDto,
@@ -134,6 +136,25 @@ export class ProductsController {
     @Query() dto: PaginationDto,
   ) {
     return this.productsService.findStockHistory(caller, productId, dto);
+  }
+}
+
+// Tanpa login, untuk landing page. Harus didaftarkan sebelum CatalogController di
+// products.module.ts: kalau tidak, /catalog/public tertangkap rute /catalog/:productId
+// yang dijaga JWT dan pengunjung mendapat 401.
+@UseGuards(ThrottlerGuard)
+@Throttle({ default: { limit: 60, ttl: 60_000 } })
+@Controller('catalog/public')
+export class PublicCatalogController {
+  constructor(private readonly productsService: ProductsService) {}
+
+  @Get()
+  @ApiOperation({
+    summary:
+      'Katalog publik untuk landing page: produk yang tampil, harga jual tengkulak, dan foto (URL berlaku 1 jam)',
+  })
+  findAll(@Query() dto: PublicCatalogQueryDto) {
+    return this.productsService.findPublicCatalog(dto);
   }
 }
 
